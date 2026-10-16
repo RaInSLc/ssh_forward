@@ -12,6 +12,7 @@
 # Rust build output and project-local Cargo cache
 target/
 .cargo/
+/old/
 
 # Desktop frontend dependencies and build output
 apps/desktop/node_modules/

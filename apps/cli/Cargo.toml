@@ -11,6 +11,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+ctrlc = "3.4.5"
 serde_json.workspace = true
 ssh-forward-config = { path = "../../crates/ssh-forward-config" }
 ssh-forward-core = { path = "../../crates/ssh-forward-core" }
+ssh-forward-ssh = { path = "../../crates/ssh-forward-ssh" }

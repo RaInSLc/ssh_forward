@@ -45,6 +45,12 @@ jobs:
       - name: Check IPC contract
         run: node scripts/check-ipc-contract.mjs
 
+      - name: Check code file size
+        run: node scripts/check-code-size.mjs
+
+      - name: Check configuration schema baseline
+        run: node scripts/check-schema.mjs
+
   # 平台矩阵取产品实际支持的两个平台（与 release.yml 的打包矩阵一致）。
   # 不纳入 Linux：产品不发布 Linux 产物，且 Tauri 在 Linux 上还需额外安装
   # webkit2gtk / gtk 等系统依赖，性价比低。

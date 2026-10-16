@@ -57,7 +57,7 @@
       "type": "object",
       "required": ["id", "name", "hostname", "username"],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
+        "id": { "type": "string", "format": "uuid" },
         "name": { "type": "string", "minLength": 1 },
         "hostname": { "type": "string", "minLength": 1 },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 22 },
@@ -81,9 +81,9 @@
       "type": "object",
       "required": ["id", "name", "host_id", "type", "local"],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
+        "id": { "type": "string", "format": "uuid" },
         "name": { "type": "string", "minLength": 1 },
-        "host_id": { "type": "string", "minLength": 1 },
+        "host_id": { "type": "string", "format": "uuid" },
         "type": {
           "type": "string",
           "enum": ["local", "dynamic", "remote"],

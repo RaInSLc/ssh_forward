@@ -79,6 +79,8 @@ Windows 密码配置只能在保存该配置的同一 Windows 用户和同一设
 - 远端地址与端口：通过 SSH 服务器可访问的目标服务。
 - 启动成功后自动打开浏览器：适用于 HTTP 服务，按需勾选。
 
+以上为默认的本地端口转发。另外两种模式（SOCKS5 动态代理、远程反向转发）需开启“高级设置”后选择，字段含义也会随之变化，详见[三种转发模式](#三种转发模式)。
+
 Tunnel 卡片会显示：
 
 ```text
@@ -86,6 +88,38 @@ Tunnel 卡片会显示：
 ```
 
 为避免把服务暴露到局域网，本地地址应使用 `127.0.0.1` 或 `localhost`。
+
+## 三种转发模式
+
+除默认的本地端口转发外，开启右上角“高级设置”后还可选择另外两种模式。三种模式由同一套 SSH 连接承载，区别只在于**谁监听、谁连接**。
+
+| 模式 | OpenSSH 参数 | 监听端 | 连接端 | 典型用途 |
+| --- | --- | --- | --- | --- |
+| 本地端口转发 | `-L` | 本机 | 远端服务 | 访问只有服务器能连通的内网服务（数据库、管理后台） |
+| SOCKS5 动态代理 | `-D` | 本机 | 任意远端地址 | 让整个应用走服务器的网络出口 |
+| 远程反向转发 | `-R` | 远端服务器 | 本机服务 | 把本机服务开放给远端访问（内网穿透、临时演示） |
+
+### 远程反向转发（-R）
+
+该模式把**本机端口开放给远端访问**：由 SSH 服务器监听端口，到达的连接经 SSH 隧道送回本机服务。
+
+填写时注意两个字段的含义与本地转发**相反**：
+
+- **本地目标地址与端口**：本机上要被访问的服务，例如 `127.0.0.1:3000`。
+- **远程绑定地址与端口**：远端 SSH 服务器上的监听位置，例如 `0.0.0.0:8080`。
+
+启动后，访问 `<服务器地址>:8080` 即等价于访问本机的 `127.0.0.1:3000`。
+
+远端能绑定到什么地址由服务器的 `sshd` 决定：
+
+| 远程绑定地址 | 需要的 `sshd` 配置 | 可访问范围 |
+| --- | --- | --- |
+| `127.0.0.1` | 默认即可 | 仅远端服务器本机 |
+| `0.0.0.0` 或具体网卡地址 | `GatewayPorts yes`（或 `clientspecified`） | 远端服务器所在网络 |
+
+常见失败原因：远端绑定端口已被其它进程占用、`sshd` 未开启 `GatewayPorts` 却绑定了非回环地址、或服务器禁用了端口转发（`AllowTcpForwarding no`）。这些情况下 OpenSSH 会立即退出，卡片错误区与“查看诊断日志”会给出原始输出。
+
+> 反向转发的监听端在远端，因此“端口冲突”提示不适用于该模式；它也不会出现在本机端口占用检查中。
 
 ## 使用 Tunnel
 
@@ -129,7 +163,7 @@ Tunnel 卡片会显示：
 | 文件 | 用途 |
 | --- | --- |
 | `known_hosts` | 应用私有的服务器 Host Key 记录。 |
-| `logs/tunnel-<名称>.log` | 每个 Tunnel 的 OpenSSH 连接日志。 |
+| `logs/tunnel-<隧道 id>.log` | 每个 Tunnel 的 OpenSSH 连接日志。 |
 | `config.json.lock` | 配置文件锁，无内容，可安全删除。 |
 
 ## 故障排查
@@ -156,13 +190,24 @@ ssh-forward host add my-server --host 192.168.1.100 --user root --port 22 --key 
 # 添加 Tunnel
 ssh-forward tunnel add web-tunnel --host my-server --local 127.0.0.1:18888 --remote 127.0.0.1:80
 
+# SOCKS5 动态代理（--type dynamic，不需要 --remote）
+ssh-forward tunnel add socks --host my-server --type dynamic --local 127.0.0.1:1080
+
+# 远程反向转发（--type remote，--remote 是远端监听端）
+ssh-forward tunnel add expose --host my-server --type remote --local 127.0.0.1:3000 --remote 0.0.0.0:8080
+
 # 启动转发
 ssh-forward start web-tunnel
+
+# 查看配置（密码字段已脱敏）
+ssh-forward config show
 
 # 删除配置
 ssh-forward tunnel remove web-tunnel
 ssh-forward host remove my-server
 ```
+
+`tunnel add` 的 `--type` 支持 `local`（默认）、`dynamic`、`remote` 三种，语义与桌面端一致。注意 `--remote` 的含义随模式变化：`local` 下是远端目标服务，`remote` 下是远端监听端，`dynamic` 下不需要。`tunnel list` 会在 REMOTE 列后标注该列的实际含义。
 
 ## 系统要求
 
@@ -177,4 +222,3 @@ macOS 应用当前未进行 Apple Developer 签名和公证。首次打开时如
 推送 `v*` 格式的 Git 标签会触发 GitHub Actions，在 Windows、macOS Intel 和 macOS Apple Silicon 上构建并发布安装版与便携版资产。
 
 发布完成后可在 [Releases](https://github.com/RaInSLc/ssh_forward/releases) 下载对应文件。
-

@@ -44,6 +44,12 @@ const makeSnapshot = () => ({
 const snapshotCalls = () =>
   invoke.mock.calls.filter((entry) => entry[0] === "get_snapshot").length;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 /**
  * 覆写 `document.visibilityState` 并派发 `visibilitychange`。
  *
@@ -135,5 +141,26 @@ describe("轮询感知窗口可见性（C1）", () => {
       snapshotCalls(),
       "组件卸载后仍响应 visibilitychange，说明监听器泄漏",
     ).toBe(baseline);
+  });
+});
+
+describe("轮询请求背压", () => {
+  it("慢请求期间不重叠调用，完成后只补一次最新快照", async () => {
+    const slow = deferred<ReturnType<typeof makeSnapshot>>();
+    invoke.mockImplementation((command: string) =>
+      command === "get_snapshot" ? slow.promise : Promise.resolve(undefined),
+    );
+    render(<App />);
+    await act(async () => {});
+    expect(snapshotCalls()).toBe(1);
+
+    await advanceTicks(4);
+    expect(snapshotCalls()).toBe(1);
+
+    invoke.mockImplementation(async (command: string) =>
+      command === "get_snapshot" ? makeSnapshot() : undefined,
+    );
+    await act(async () => { slow.resolve(makeSnapshot()); });
+    expect(snapshotCalls()).toBe(2);
   });
 });

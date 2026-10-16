@@ -193,6 +193,33 @@ describe("按服务器分组", () => {
     expect(within(cardView()).getByRole("heading", { name: "web-a", level: 2 })).toBeTruthy();
   });
 
+  it("组头可全选、半选和取消本组，并保留其他组的选择", async () => {
+    await renderApp(hosts, tunnels);
+
+    const prodA = within(cardView()).getByRole("checkbox", { name: "全选 prod-a" }) as HTMLInputElement;
+    const prodB = within(cardView()).getByRole("checkbox", { name: "全选 prod-b" }) as HTMLInputElement;
+    fireEvent.click(prodA);
+    expect(prodA.checked).toBe(true);
+    expect((within(tunnelCard("web-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+    expect((within(tunnelCard("db-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+    expect((within(tunnelCard("web-b")).getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+
+    fireEvent.click(within(tunnelCard("web-a")).getByRole("checkbox"));
+    expect(prodA.checked).toBe(false);
+    expect(prodA.indeterminate).toBe(true);
+
+    fireEvent.click(prodB);
+    fireEvent.click(prodA);
+    expect((within(tunnelCard("web-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+    expect((within(tunnelCard("db-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+    expect((within(tunnelCard("web-b")).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.click(prodA);
+    expect((within(tunnelCard("web-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect((within(tunnelCard("db-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect((within(tunnelCard("web-b")).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+  });
+
   it("分组默认开启；关闭后持久化并退化为平铺（无组头）", async () => {
     await renderApp(hosts, tunnels);
 
@@ -249,6 +276,8 @@ describe("创建副本", () => {
           remote: { host: "0.0.0.0", port: 8080 },
           gateway_ports: true,
           custom_options: ["ExitOnForwardFailure=yes"],
+          auto_start: true,
+          auto_reconnect: false,
           auto_open_browser: true,
         }),
       ],
@@ -262,11 +291,11 @@ describe("创建副本", () => {
       "远程绑定地址 (通常 0.0.0.0 或 127.0.0.1)"
     ) as HTMLInputElement;
     const remotePort = screen.getByLabelText(
-      "远程公网端口 (外部访问此端口)"
+      "远程绑定端口 (SSH 服务端监听)"
     ) as HTMLInputElement;
     expect(remoteHost.value).toBe("0.0.0.0");
     expect(remotePort.value).toBe("8080");
-    expect((screen.getByLabelText("本地服务端口") as HTMLInputElement).value).toBe("3000");
+    expect((screen.getByLabelText("本地目标端口") as HTMLInputElement).value).toBe("3000");
 
     fireEvent.click(screen.getByRole("button", { name: "保存 Tunnel" }));
 
@@ -283,6 +312,8 @@ describe("创建副本", () => {
     expect(payload.input.gatewayPorts).toBe(true);
     expect(payload.input.customOptions).toEqual(["ExitOnForwardFailure=yes"]);
     expect(payload.input.autoOpenBrowser).toBe(true);
+    expect(payload.input.autoStart).toBe(true);
+    expect(payload.input.autoReconnect).toBe(false);
   });
 
   it("保存副本走 create_tunnel，不会覆盖原条目", async () => {
@@ -290,6 +321,7 @@ describe("创建副本", () => {
 
     fireEvent.click(within(tunnelCard("web-a")).getByRole("button", { name: "创建副本" }));
     await screen.findByRole("dialog", { name: "新建 Tunnel" });
+    fireEvent.change(screen.getByLabelText("本地监听端口"), { target: { value: "18002" } });
     fireEvent.click(screen.getByRole("button", { name: "保存 Tunnel" }));
 
     await waitFor(() => {
@@ -310,6 +342,18 @@ describe("创建副本", () => {
     // 副本原样复制端口，因此必然与原条目冲突——必须显式告知，而不是静默放行。
     const warning = screen.getByText(/已被转发「web-a」占用/);
     expect(warning.textContent).toContain("18001");
+    fireEvent.click(screen.getByRole("button", { name: "保存 Tunnel" }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("已被转发“web-a”占用"));
+    expect(invoke.mock.calls.some((entry) => entry[0] === "create_tunnel")).toBe(false);
+  });
+
+  it("localhost 与 127.0.0.1 的同端口按冲突处理", async () => {
+    await renderApp([HOST_A], [makeTunnel("t1", "web-a", "host-a", 18001)]);
+    fireEvent.click(screen.getByRole("button", { name: "+ 新建 Tunnel" }));
+    await screen.findByRole("dialog", { name: "新建 Tunnel" });
+    fireEvent.change(screen.getByLabelText("本地监听地址"), { target: { value: "localhost" } });
+    fireEvent.change(screen.getByLabelText("本地监听端口"), { target: { value: "18001" } });
+    expect(screen.getByText(/已被转发「web-a」占用/)).toBeTruthy();
   });
 
   /**
@@ -366,6 +410,7 @@ describe("创建副本", () => {
 
     expect(localStorage.getItem("ssh-forward-advanced-mode")).toBe("true");
 
+    fireEvent.change(screen.getByLabelText("本地监听端口"), { target: { value: "3001" } });
     fireEvent.click(screen.getByRole("button", { name: "保存 Tunnel" }));
     await waitFor(() => {
       expect(invoke.mock.calls.some((entry) => entry[0] === "create_tunnel")).toBe(true);

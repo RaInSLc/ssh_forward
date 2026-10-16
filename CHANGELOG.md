@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.23] - 2026-10-16
+
+### Added
+- **断线自动重连与监督线程**：新增后台监督线程（`supervisor`）每 250ms 轮询隧道进程存活状态，进程异常退出后按隧道级「自动重连」开关调度重试。重试采用指数退避（1/2/4/8/16/30 秒）+ 按隧道 id 的固定抖动，连续失败达到阈值（8 次）后进入「已暂停」状态并要求手动重试；连接稳定 30 秒后失败计数清零。错误被细分为永久（认证失败、Host Key 变更、远端绑定失败、端口占用等）与瞬时两类，永久错误立即暂停不再空转。
+- **统一异常弹窗**：隧道进入「重连等待/已暂停」状态时，前端按错误类别弹出统一告警弹窗，分为「对端服务丢失 / SSH 无法连接 / 网络异常」三类，各自给出处置建议，并可直接跳转该隧道的诊断日志。弹窗按「隧道 + 类别 + 故障阶段」去重，同一次故障过程不会因重试倒计时或错误措辞变化反复弹出，恢复运行后再次故障会重新提示。
+- **命令行支持创建三类 Tunnel**：`tunnel add` 新增 `--type <local|dynamic|remote>`（默认 `local`）。此前该子命令硬编码为本地转发，命令行无法创建 SOCKS5 代理与反向穿透隧道，只能启动配置文件中已存在的条目。`--remote` 在 `dynamic` 下不再必需，在 `remote` 模式下表示远端监听端；缺失时错误提示会按模式说明该填哪一侧。`tunnel list` 的 REMOTE 列后新增该列实际含义标注，避免 `remote` 字段语义反转造成的误读。
+- **README 补齐三种转发模式说明**：新增模式对照表与「远程反向转发（-R）」专节，写明该模式下本地/远端字段的真实含义（与本地转发相反）、远端 `sshd` 侧 `GatewayPorts` 前提与常见失败原因。此前用户文档只描述了本地转发。
+
+### Fixed
+- **反向转发远端绑定失败不再空转重试**：`remote port forwarding failed` 此前被归为瞬时错误，会走完 8 次指数退避（约 61 秒）才暂停，而这类失败（远端端口被占用、`GatewayPorts` 未开启、`AllowTcpForwarding no`）重试结果完全相同。现归为永久错误，立即暂停并提示手动重试。
+- **反向转发就绪判定重构**：原实现对 `Remote` 分支复用「本地是否可连接」的探测变量（该分支恒为 `false`），超时文案写的却是「未在就绪窗口内监听 <本地地址>」，对反向转发具有误导性。现 `Remote` 走独立分支：OpenSSH 恒定携带 `ExitOnForwardFailure=yes`，远端绑定失败时进程必然退出（见 `ssh.c` 的 `ssh_confirm_remote_forward`），因此「进程仍存活至宽限窗口结束」即为绑定成功的确定结论。
+
+### Internal
+- **代码文件按职责拆分**：桌面端 `main.rs`（约 1500 行）与前端 `App.tsx`（约 2000 行）等超大文件按职责拆分为 `runtime`/`runtime_support`/`supervisor`/`retry`/`orchestration`/`commands`/`diagnostics`/`key_provisioning` 等模块，所有代码文件不超过 500 行。
+- **新增 `scripts/check-code-size.mjs`**：扫描仓库内手工维护的代码文件，超 500 行即失败，接入 CI 静态一致性检查，防止超大文件回归。
+- **新增 `scripts/check-release-tag.mjs` 与 `scripts/check-schema.mjs`**：发布时校验 tag 与三处版本号、CHANGELOG 标题一致，并校验配置 JSON Schema 与源码定义同步。
+
 ## [0.1.21] - 2026-09-19
 
 ### Fixed

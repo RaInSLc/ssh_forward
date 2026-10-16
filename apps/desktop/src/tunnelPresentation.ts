@@ -1,0 +1,97 @@
+import type { Host, Status, Tunnel, TunnelGroup } from "./types";
+
+export type TunnelPresentation = {
+  tunnel: Tunnel;
+  host?: Host;
+  status: Status;
+  statusLabel: string;
+  running: boolean;
+  starting: boolean;
+  reconnecting: boolean;
+  stopping: boolean;
+  paused: boolean;
+  canStart: boolean;
+  canStop: boolean;
+  modeShort: string;
+  modeLong: string;
+  sourceLabel: string;
+  sourceAddress: string;
+  targetLabel: string;
+  targetAddress: string;
+  copyAddress: string;
+  copyLabel: string;
+};
+
+const statusLabels = {
+  stopped: "已停止",
+  starting: "启动中",
+  running: "运行中",
+  stopping: "停止中",
+  reconnecting: "重连等待",
+  paused: "重连已暂停",
+  error: "异常",
+} as const;
+
+export function presentTunnel(
+  tunnel: Tunnel,
+  hosts: Host[],
+  status: Status = { state: "stopped" },
+): TunnelPresentation {
+  const host = hosts.find((item) => item.id === tunnel.host_id);
+  const running = status.state === "running";
+  const starting = status.state === "starting";
+  const reconnecting = status.state === "reconnecting";
+  const stopping = status.state === "stopping";
+  const paused = status.state === "paused";
+  const enabled = tunnel.enabled && host?.enabled === true;
+  const remote = tunnel.remote ?? { host: "127.0.0.1", port: 0 };
+  const base = {
+    tunnel, host, status, running, starting, stopping, reconnecting, paused,
+    statusLabel: statusLabels[status.state],
+    canStart: enabled && (status.state === "stopped" || status.state === "error" || paused),
+    canStop: running || starting || reconnecting,
+  };
+  if (tunnel.type === "dynamic") {
+    return {
+      ...base, modeShort: "SOCKS5", modeLong: "SOCKS5 动态代理",
+      sourceLabel: "代理端口", sourceAddress: `${tunnel.local.host}:${tunnel.local.port}`,
+      targetLabel: "出口", targetAddress: `${host?.hostname ?? "远端服务器"} 全网`,
+      copyAddress: `socks5://${tunnel.local.host}:${tunnel.local.port}`,
+      copyLabel: "复制代理",
+    };
+  }
+  if (tunnel.type === "remote") {
+    return {
+      ...base, modeShort: "Remote", modeLong: "Remote 反向转发",
+      sourceLabel: "远端绑定", sourceAddress: `${remote.host}:${remote.port}`,
+      targetLabel: "本地目标", targetAddress: `${tunnel.local.host}:${tunnel.local.port}`,
+      copyAddress: `${host?.hostname ?? "服务器地址"}:${remote.port}`,
+      copyLabel: "复制远端绑定地址",
+    };
+  }
+  return {
+    ...base, modeShort: "Local", modeLong: "Local 本地转发",
+    sourceLabel: "本地监听", sourceAddress: `${tunnel.local.host}:${tunnel.local.port}`,
+    targetLabel: "远端目标", targetAddress: `${remote.host}:${remote.port}`,
+    copyAddress: `http://${tunnel.local.host}:${tunnel.local.port}`,
+    copyLabel: "复制地址",
+  };
+}
+
+export function groupTunnels(hosts: Host[], tunnels: Tunnel[]): TunnelGroup[] {
+  const hostIds = new Set(hosts.map((host) => host.id));
+  const groups = hosts.map((host) => ({
+    key: host.id,
+    name: host.name,
+    caption: `${host.username}@${host.hostname}:${host.port}`,
+    tunnels: tunnels.filter((tunnel) => tunnel.host_id === host.id),
+  })).filter((group) => group.tunnels.length > 0);
+  const orphans = tunnels.filter((tunnel) => !hostIds.has(tunnel.host_id));
+  if (orphans.length) {
+    groups.push({
+      key: "__orphan__", name: "未关联服务器",
+      caption: "配置中引用的服务器已不存在", tunnels: orphans,
+    });
+  }
+  return groups;
+}

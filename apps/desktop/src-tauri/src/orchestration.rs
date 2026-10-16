@@ -1,0 +1,263 @@
+use std::{path::Path, time::Instant};
+
+use ssh_forward_config::{AuthType, Config, Tunnel, load};
+use ssh_forward_core::{RuntimePaths, start_tunnel as start_core};
+
+use crate::{
+    platform::{open_in_browser, prefetch_host_key, unprotect_password},
+    runtime::{AppState, ForwardControl, StartTicket, wait_until_ready},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartSource {
+    Manual,
+    AutoStart,
+    Reconnect,
+}
+
+pub(crate) fn start_by_id(
+    state: &AppState,
+    tunnel_id: &str,
+    source: StartSource,
+    expected_generation: Option<u64>,
+) -> Result<(), String> {
+    if state.shutdown.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("应用正在退出".into());
+    }
+    let path = state
+        .config_path
+        .lock()
+        .map_err(|_| "配置路径锁不可用")?
+        .clone();
+    let config = load(&path).map_err(|error| error.to_string())?;
+    if generation_changed(state, expected_generation) {
+        return Ok(());
+    }
+    let tunnel = config
+        .tunnels
+        .iter()
+        .find(|item| item.id == tunnel_id)
+        .cloned()
+        .ok_or("未找到 Tunnel")?;
+    if source == StartSource::Manual {
+        if !tunnel.enabled {
+            return Err("Tunnel 已禁用".into());
+        }
+        let host = config
+            .hosts
+            .iter()
+            .find(|host| host.id == tunnel.host_id)
+            .ok_or("未找到 Tunnel 对应的服务器")?;
+        if !host.enabled {
+            return Err("Tunnel 所属服务器已禁用".into());
+        }
+    }
+    if !source_is_eligible(&config, &tunnel, source) {
+        if let Ok(mut runtime) = state.runtime.lock() {
+            runtime.set_desired(tunnel_id, false);
+        }
+        return Ok(());
+    }
+    let start = {
+        let mut runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
+        if generation_changed(state, expected_generation) {
+            return Ok(());
+        }
+        runtime.begin_start(
+            tunnel_id,
+            source == StartSource::Manual,
+            source != StartSource::Reconnect,
+        )
+    };
+    let ticket = match start {
+        Some(ticket) => ticket,
+        None => return Ok(()),
+    };
+    if generation_changed(state, expected_generation) {
+        if let Ok(mut runtime) = state.runtime.lock() {
+            runtime.cancel_start(tunnel_id, &ticket);
+        }
+        return Ok(());
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        build_ready_forward(&path, &config, &tunnel, &ticket)
+    }))
+    .unwrap_or_else(|_| Err("Tunnel 启动线程异常退出".into()));
+    match result {
+        Ok(mut forward) => {
+            if generation_changed(state, expected_generation) {
+                if let Ok(mut runtime) = state.runtime.lock() {
+                    runtime.cancel_start(tunnel_id, &ticket);
+                }
+                let _ = forward.stop_forward();
+                return Ok(());
+            }
+            let commit = state
+                .runtime
+                .lock()
+                .map_err(|_| "Tunnel 运行时锁不可用")?
+                .commit_start(tunnel_id, &ticket, forward, std::time::Instant::now());
+            let open_browser = match commit {
+                Ok(open_browser) => open_browser,
+                Err(mut cancelled) => {
+                    let _ = cancelled.stop_forward();
+                    return Ok(());
+                }
+            };
+            if tunnel.auto_open_browser && open_browser {
+                let _ = open_in_browser(&tunnel);
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if generation_changed(state, expected_generation) {
+                if let Ok(mut runtime) = state.runtime.lock() {
+                    runtime.cancel_start(tunnel_id, &ticket);
+                }
+                return Ok(());
+            }
+            if let Ok(mut runtime) = state.runtime.lock() {
+                runtime.fail_start(
+                    tunnel_id,
+                    &ticket,
+                    error.clone(),
+                    tunnel.auto_reconnect,
+                    Instant::now(),
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+fn generation_changed(state: &AppState, expected: Option<u64>) -> bool {
+    !generation_matches(
+        state
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire),
+        expected,
+    )
+}
+
+fn generation_matches(current: u64, expected: Option<u64>) -> bool {
+    expected.is_none_or(|generation| generation == current)
+}
+
+fn source_is_eligible(config: &Config, tunnel: &Tunnel, source: StartSource) -> bool {
+    if source == StartSource::Manual {
+        return true;
+    }
+    let host_enabled = config
+        .hosts
+        .iter()
+        .any(|host| host.id == tunnel.host_id && host.enabled);
+    tunnel.enabled
+        && host_enabled
+        && match source {
+            StartSource::AutoStart => tunnel.auto_start,
+            StartSource::Reconnect => tunnel.auto_reconnect,
+            StartSource::Manual => true,
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ssh_forward_config::{Auth, Endpoint, Host, TunnelType};
+
+    #[test]
+    fn automatic_sources_recheck_current_flags_and_host_state() {
+        let mut config = Config::default();
+        config.hosts.push(Host {
+            id: "host".into(),
+            name: "host".into(),
+            hostname: "example.test".into(),
+            port: 22,
+            username: "user".into(),
+            auth: Auth::default(),
+            jump_host_id: None,
+            proxy_command: None,
+            identities_only: None,
+            certificate_file: None,
+            compression: None,
+            custom_options: vec![],
+            enabled: true,
+        });
+        let mut tunnel = Tunnel {
+            id: "id".into(),
+            name: "test".into(),
+            host_id: "host".into(),
+            kind: TunnelType::Local,
+            local: Endpoint::localhost(8080),
+            remote: Some(Endpoint::localhost(80)),
+            gateway_ports: false,
+            custom_options: vec![],
+            auto_start: true,
+            auto_reconnect: true,
+            auto_open_browser: false,
+            enabled: true,
+        };
+        assert!(source_is_eligible(&config, &tunnel, StartSource::AutoStart));
+        assert!(source_is_eligible(&config, &tunnel, StartSource::Reconnect));
+        tunnel.auto_reconnect = false;
+        assert!(!source_is_eligible(
+            &config,
+            &tunnel,
+            StartSource::Reconnect
+        ));
+        config.hosts[0].enabled = false;
+        assert!(!source_is_eligible(
+            &config,
+            &tunnel,
+            StartSource::AutoStart
+        ));
+        assert!(source_is_eligible(&config, &tunnel, StartSource::Manual));
+        assert!(generation_matches(2, None));
+        assert!(generation_matches(2, Some(2)));
+        assert!(!generation_matches(2, Some(1)));
+    }
+}
+
+fn build_ready_forward(
+    path: &Path,
+    config: &Config,
+    tunnel: &Tunnel,
+    ticket: &StartTicket,
+) -> Result<ssh_forward_ssh::OpenSshForward, String> {
+    if ticket.cancelled() {
+        return Err("Tunnel 启动已取消".into());
+    }
+    let host = config
+        .hosts
+        .iter()
+        .find(|host| host.id == tunnel.host_id)
+        .ok_or("未找到 Tunnel 对应的服务器")?;
+    let paths = RuntimePaths::for_tunnel(path, &tunnel.id);
+    if config.settings.host_key_policy.should_prefetch() {
+        prefetch_host_key(host, paths.known_hosts())?;
+    }
+    if ticket.cancelled() {
+        return Err("Tunnel 启动已取消".into());
+    }
+    let password = match host.auth.kind {
+        AuthType::Password => Some(unprotect_password(
+            host.auth
+                .encrypted_password
+                .as_deref()
+                .ok_or("该服务器使用旧密码配置；请编辑服务器并重新输入密码以迁移到加密配置")?,
+        )?),
+        _ => None,
+    };
+    let mut forward = start_core(config, &tunnel.name, paths.options(password.as_deref()))
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = wait_until_ready(
+        &mut forward,
+        tunnel,
+        config.settings.connect_timeout_seconds,
+        ticket,
+    ) {
+        let _ = forward.stop();
+        return Err(error);
+    }
+    Ok(forward)
+}

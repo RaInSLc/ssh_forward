@@ -1,0 +1,415 @@
+use std::{collections::HashMap, path::PathBuf};
+
+use serde::Serialize;
+use ssh_forward_config::{Config, ConfigLock, Host, Settings, Tunnel, load, validate};
+use ssh_forward_core::{
+    known_hosts_path, remove_host, remove_tunnel, tunnel_log_path, upsert_host, upsert_tunnel,
+};
+use tauri::{AppHandle, State};
+
+use crate::{
+    diagnostics::{read_log_tail, remove_tunnel_logs},
+    inputs::{HostInput, SettingsInput, TunnelInput, host_draft, tunnel_draft},
+    orchestration::{StartSource, start_by_id},
+    platform::{open_in_browser, platform_name, save_config_path},
+    runtime::{AppState, ForwardControl, SupervisorHealth, TunnelStatus, statuses_by_name},
+    supervisor,
+};
+
+#[tauri::command]
+pub(crate) fn check_ssh_key_tools() -> Result<crate::key_provisioning::ToolStatus, String> {
+    crate::key_provisioning::check_tools()
+}
+
+#[tauri::command]
+pub(crate) fn prepare_ssh_key(
+    input: crate::key_provisioning::PrepareKeyInput,
+) -> Result<crate::key_provisioning::KeyInfo, String> {
+    crate::key_provisioning::prepare_key(input)
+}
+
+#[tauri::command]
+pub(crate) fn deploy_host_public_key(
+    host_id: String,
+    private_key_path: String,
+    state: State<'_, AppState>,
+) -> Result<crate::key_provisioning::DeployResult, String> {
+    crate::key_provisioning::deploy_key(&state, &host_id, &private_key_path)
+}
+
+#[tauri::command]
+pub(crate) fn verify_host_private_key(
+    host_id: String,
+    private_key_path: String,
+    state: State<'_, AppState>,
+) -> Result<crate::key_provisioning::KeyInfo, String> {
+    crate::key_provisioning::verify_key(&state, &host_id, &private_key_path)
+}
+
+#[tauri::command]
+pub(crate) fn commit_host_private_key(
+    host_id: String,
+    private_key_path: String,
+    remove_stored_password: bool,
+    state: State<'_, AppState>,
+) -> Result<crate::key_provisioning::KeyInfo, String> {
+    crate::key_provisioning::commit_key(&state, &host_id, &private_key_path, remove_stored_password)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Snapshot {
+    path: String,
+    version: String,
+    platform: String,
+    supports_password_auth: bool,
+    known_hosts_path: String,
+    config: Config,
+    statuses: HashMap<String, TunnelStatus>,
+    supervisor: SupervisorHealth,
+    scheduler: supervisor::SchedulerStatus,
+}
+
+fn config_path(state: &AppState) -> Result<PathBuf, String> {
+    state
+        .config_path
+        .lock()
+        .map(|path| path.clone())
+        .map_err(|_| "配置路径锁不可用".into())
+}
+
+fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
+    let path = config_path(state)?;
+    let config = load(&path).map_err(|error| error.to_string())?;
+    let statuses = state
+        .runtime
+        .lock()
+        .map_err(|_| "Tunnel 运行时锁不可用")
+        .map(|runtime| statuses_by_name(&runtime, &config))?;
+    let supervisor = state
+        .supervisor_health
+        .lock()
+        .map_err(|_| "Supervisor 状态锁不可用")?
+        .clone();
+    let scheduler = supervisor::scheduler_status(state);
+    Ok(Snapshot {
+        path: path.display().to_string(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        platform: platform_name().into(),
+        supports_password_auth: cfg!(windows),
+        known_hosts_path: known_hosts_path(&path).display().to_string(),
+        config,
+        statuses,
+        supervisor,
+        scheduler,
+    })
+}
+
+#[tauri::command]
+pub(crate) fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    load_snapshot(&state)
+}
+
+#[tauri::command]
+pub(crate) fn get_available_port(host: Option<String>) -> Result<u16, String> {
+    let listener =
+        std::net::TcpListener::bind(format!("{}:0", host.unwrap_or_else(|| "127.0.0.1".into())))
+            .map_err(|error| format!("无法分配空闲端口: {error}"))?;
+    listener
+        .local_addr()
+        .map(|address| address.port())
+        .map_err(|error| format!("无法获取端口号: {error}"))
+}
+
+#[tauri::command]
+pub(crate) fn set_config_path(
+    path: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<Snapshot, String> {
+    let _operation = state
+        .config_operation
+        .lock()
+        .map_err(|_| "配置操作锁不可用")?;
+    let candidate = PathBuf::from(path.trim());
+    if candidate.as_os_str().is_empty() {
+        return Err("配置文件路径不能为空".into());
+    }
+    let candidate = candidate
+        .canonicalize()
+        .map_err(|error| format!("配置文件不存在或无法访问：{error}"))?;
+    if !candidate.is_file() {
+        return Err("配置路径必须指向文件".into());
+    }
+    load(&candidate).map_err(|error| error.to_string())?;
+    let mut path_guard = state.config_path.lock().map_err(|_| "配置路径锁不可用")?;
+    let mut runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
+    if runtime.has_active() {
+        return Err("切换配置文件前必须停止所有 Tunnel".into());
+    }
+    save_config_path(&app, &candidate)?;
+    state
+        .config_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    state
+        .auto_start_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    runtime.clear_inactive();
+    *path_guard = candidate;
+    drop(runtime);
+    drop(path_guard);
+    supervisor::clear_pending(&state);
+    supervisor::initialize_auto_start(&state);
+    load_snapshot(&state)
+}
+
+#[tauri::command]
+pub(crate) fn validate_config(
+    path: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let config = match path {
+        Some(path) if !path.trim().is_empty() => {
+            load(&PathBuf::from(path.trim())).map_err(|error| error.to_string())?
+        }
+        _ => load_snapshot(&state)?.config,
+    };
+    validate(&config).map_err(|error| error.to_string())?;
+    Ok("配置校验通过".into())
+}
+
+#[tauri::command]
+pub(crate) fn save_settings(
+    input: SettingsInput,
+    state: State<'_, AppState>,
+) -> Result<Settings, String> {
+    let _operation = state
+        .config_operation
+        .lock()
+        .map_err(|_| "配置操作锁不可用")?;
+    let path = config_path(&state)?;
+    let _guard = ConfigLock::acquire(&path).map_err(|error| error.to_string())?;
+    let mut config = load(&path).map_err(|error| error.to_string())?;
+    config.settings = Settings {
+        host_key_policy: input.host_key_policy,
+        connect_timeout_seconds: input.connect_timeout_seconds,
+        server_alive_interval_seconds: input.server_alive_interval_seconds,
+        server_alive_count_max: input.server_alive_count_max,
+        tcp_keep_alive: input.tcp_keep_alive,
+        compression: input.compression,
+    };
+    validate(&config).map_err(|error| error.to_string())?;
+    ssh_forward_config::save(&path, &config).map_err(|error| error.to_string())?;
+    state
+        .config_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    Ok(config.settings)
+}
+
+#[tauri::command]
+pub(crate) fn create_host(input: HostInput, state: State<'_, AppState>) -> Result<Host, String> {
+    let _operation = state
+        .config_operation
+        .lock()
+        .map_err(|_| "配置操作锁不可用")?;
+    let host = upsert_host(&config_path(&state)?, None, host_draft(input)?)
+        .map_err(|error| error.to_string())?;
+    state
+        .config_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    Ok(host)
+}
+
+#[tauri::command]
+pub(crate) fn edit_host(
+    original_name: String,
+    input: HostInput,
+    state: State<'_, AppState>,
+) -> Result<Host, String> {
+    let _operation = state
+        .config_operation
+        .lock()
+        .map_err(|_| "配置操作锁不可用")?;
+    let host = upsert_host(
+        &config_path(&state)?,
+        Some(&original_name),
+        host_draft(input)?,
+    )
+    .map_err(|error| error.to_string())?;
+    state
+        .config_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    Ok(host)
+}
+
+#[tauri::command]
+pub(crate) fn delete_host(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    let _operation = state
+        .config_operation
+        .lock()
+        .map_err(|_| "配置操作锁不可用")?;
+    remove_host(&config_path(&state)?, &name).map_err(|error| error.to_string())?;
+    state
+        .config_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn create_tunnel(
+    input: TunnelInput,
+    state: State<'_, AppState>,
+) -> Result<Tunnel, String> {
+    let _operation = state
+        .config_operation
+        .lock()
+        .map_err(|_| "配置操作锁不可用")?;
+    let tunnel = upsert_tunnel(&config_path(&state)?, None, tunnel_draft(input)?)
+        .map_err(|error| error.to_string())?;
+    state
+        .config_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    Ok(tunnel)
+}
+
+fn tunnel_by_name(state: &AppState, name: &str) -> Result<(PathBuf, Config, Tunnel), String> {
+    let path = config_path(state)?;
+    let config = load(&path).map_err(|error| error.to_string())?;
+    let tunnel = config
+        .tunnels
+        .iter()
+        .find(|item| item.name == name)
+        .cloned()
+        .ok_or("未找到 Tunnel")?;
+    Ok((path, config, tunnel))
+}
+
+#[tauri::command]
+pub(crate) fn edit_tunnel(
+    original_name: String,
+    input: TunnelInput,
+    state: State<'_, AppState>,
+) -> Result<Tunnel, String> {
+    let _operation = state
+        .config_operation
+        .lock()
+        .map_err(|_| "配置操作锁不可用")?;
+    let (_, _, tunnel) = tunnel_by_name(&state, &original_name)?;
+    if state
+        .runtime
+        .lock()
+        .map_err(|_| "Tunnel 运行时锁不可用")?
+        .is_active(&tunnel.id)
+    {
+        return Err("请先停止 Tunnel 再编辑".into());
+    }
+    let tunnel = upsert_tunnel(
+        &config_path(&state)?,
+        Some(&original_name),
+        tunnel_draft(input)?,
+    )
+    .map_err(|error| error.to_string())?;
+    state
+        .config_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    Ok(tunnel)
+}
+
+#[tauri::command]
+pub(crate) fn delete_tunnel(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    let _operation = state
+        .config_operation
+        .lock()
+        .map_err(|_| "配置操作锁不可用")?;
+    let (path, _, tunnel) = tunnel_by_name(&state, &name)?;
+    stop_by_id(&state, &tunnel.id)?;
+    remove_tunnel(&path, &name).map_err(|error| error.to_string())?;
+    remove_tunnel_logs(&path, &tunnel.id);
+    state
+        .config_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    Ok(())
+}
+
+// 异步命令：手动启动内部的 wait_until_ready 最多等待 30 秒，
+// 同步命令会在主线程执行并冻结整个 UI（包括状态轮询），
+// 因此放到阻塞线程池执行，让「启动中」状态能实时刷新到界面。
+#[tauri::command]
+pub(crate) async fn start_tunnel(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = state
+            .config_operation
+            .lock()
+            .map_err(|_| "配置操作锁不可用")?;
+        let (_, _, tunnel) = tunnel_by_name(&state, &name)?;
+        let generation = state
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        drop(_operation);
+        start_by_id(&state, &tunnel.id, StartSource::Manual, Some(generation))
+    })
+    .await
+    .unwrap_or_else(|_| Err("Tunnel 启动任务被取消".into()))
+}
+
+#[tauri::command]
+pub(crate) fn get_tunnel_diagnostics(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let (path, _, tunnel) = tunnel_by_name(&state, &name)?;
+    if let Ok(runtime) = state.runtime.lock()
+        && let Some(forward) = runtime.running(&tunnel.id)
+    {
+        let text = forward.diagnostics_text();
+        if !text.is_empty() {
+            return Ok(text);
+        }
+        if let Some(log_path) = forward.log_path() {
+            return read_log_tail(log_path).ok_or_else(|| {
+                format!(
+                    "暂无诊断信息（日志文件 {} 不存在或为空）",
+                    log_path.display()
+                )
+            });
+        }
+    }
+    let log_path = tunnel_log_path(&path, &tunnel.id);
+    read_log_tail(&log_path).ok_or_else(|| {
+        format!(
+            "暂无诊断信息（日志文件 {} 不存在或为空）",
+            log_path.display()
+        )
+    })
+}
+
+#[tauri::command]
+pub(crate) fn open_tunnel_in_browser(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let (_, _, tunnel) = tunnel_by_name(&state, &name)?;
+    open_in_browser(&tunnel)
+}
+
+#[tauri::command]
+pub(crate) fn stop_tunnel(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    let (_, _, tunnel) = tunnel_by_name(&state, &name)?;
+    stop_by_id(&state, &tunnel.id)
+}
+
+fn stop_by_id(state: &AppState, id: &str) -> Result<(), String> {
+    let mut forward = state
+        .runtime
+        .lock()
+        .map_err(|_| "Tunnel 运行时锁不可用")?
+        .cancel(id);
+    let result = forward
+        .as_mut()
+        .map_or(Ok(()), ForwardControl::stop_forward);
+    if let Ok(mut runtime) = state.runtime.lock() {
+        runtime.finish_stop(id, result.as_ref().err().cloned());
+    }
+    result
+}

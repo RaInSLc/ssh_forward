@@ -177,8 +177,8 @@ describe("设置面板与 1.5 秒轮询的交互（B2 回归）", () => {
   });
 });
 
-describe("轮询乱序响应（B3 回归）", () => {
-  it("先发出的慢响应不得覆盖后发出的新数据", async () => {
+describe("轮询 single-flight 响应（B3 回归）", () => {
+  it("慢响应期间合并刷新请求，旧数据不得短暂覆盖随后补刷的新数据", async () => {
     await renderApp(15);
     expect(within(hostList()).getByText(HOST_NAME)).toBeTruthy();
 
@@ -192,27 +192,24 @@ describe("轮询乱序响应（B3 回归）", () => {
       return next ? next.promise : makeSnapshot(15);
     });
 
-    // 发出请求 #1（慢响应，此刻仍未 resolve）。
+    // 发出请求 #1（慢响应），下一次 tick 只登记一次补刷，不并发请求 #2。
     await firePollingTick();
-    // 发出请求 #2（与 #1 重叠）。
     await firePollingTick();
+    expect(queue).toHaveLength(1);
 
-    // 后发出的 #2 先返回新数据。
+    // 慢响应完成时不落地旧数据，而是发起唯一一次补刷。
+    await act(async () => {
+      slow.resolve(makeSnapshot(15, "stale-host"));
+    });
+    expect(within(hostList()).queryByText("stale-host")).toBeNull();
+
     await act(async () => {
       fast.resolve(makeSnapshot(15, "newer-host"));
     });
     expect(within(hostList()).getByText("newer-host")).toBeTruthy();
-
-    // 先发出的 #1 后返回旧数据——修复前它会覆盖掉上面刚落地的新数据。
-    await act(async () => {
-      slow.resolve(makeSnapshot(15, "stale-host"));
-    });
-
-    expect(within(hostList()).queryByText("stale-host")).toBeNull();
-    expect(within(hostList()).getByText("newer-host")).toBeTruthy();
   });
 
-  it("过期请求的失败不会打断界面", async () => {
+  it("已有补刷排队时，在途请求失败不会打断界面", async () => {
     await renderApp(15);
 
     const slow = createDeferred<ReturnType<typeof makeSnapshot>>();
@@ -228,14 +225,13 @@ describe("轮询乱序响应（B3 回归）", () => {
     await firePollingTick();
 
     await act(async () => {
-      fast.resolve(makeSnapshot(15, "newer-host"));
-    });
-    // 已被取代的请求随后失败：不应把错误提示推给用户。
-    await act(async () => {
       slow.reject(new Error("连接已中断"));
     });
-    // 拒绝的传播链比 resolve 多一跳，需要再 flush 一轮才能让 setState 落地。
-    await act(async () => {});
+    expect(screen.queryByText(/连接已中断/)).toBeNull();
+
+    await act(async () => {
+      fast.resolve(makeSnapshot(15, "newer-host"));
+    });
 
     expect(within(hostList()).getByText("newer-host")).toBeTruthy();
     expect(screen.queryByText(/连接已中断/)).toBeNull();

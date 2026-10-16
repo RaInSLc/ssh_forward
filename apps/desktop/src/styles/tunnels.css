@@ -1,0 +1,425 @@
+/* 隧道卡片区域：按分组纵向排列，每个分组内部才是卡片网格。
+   若把组头做成跨列的 grid item，不同分组的卡片仍会混排在同一行，分组在视觉上不成立。 */
+.tunnels-container,
+.tunnels-grid,
+.tunnel-group,
+.tunnel-group-cards,
+.tunnel-card {
+  min-width: 0;
+}
+.tunnels-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin-top: 20px;
+}
+.tunnel-group-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  gap: 14px;
+}
+.tunnel-group-cards[hidden] {
+  display: none;
+}
+
+/* 分组头：选择框与折叠按钮分离，避免交互元素嵌套。 */
+.tunnel-group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tunnel-group-selection {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0 0 0 2px;
+}
+.tunnel-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid #dce4ef;
+  border-radius: 8px;
+  color: #475569;
+  background: #f1f5fb;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+}
+.tunnel-group-toggle:hover {
+  background: #e6edf8;
+}
+.tunnel-group-caret {
+  color: #64748b;
+  font-size: 10px;
+}
+.tunnel-group-toggle strong {
+  color: #172033;
+  font-size: 13px;
+}
+.tunnel-group-caption {
+  min-width: 0;
+  overflow: hidden;
+  color: #64748b;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tunnel-group-count {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: #64748b;
+  font-weight: 500;
+  white-space: nowrap;
+}
+:root[data-theme="dark"] .tunnel-group-toggle {
+  border-color: #2c3c55;
+  color: #cbd5e1;
+  background: #1b2739;
+}
+:root[data-theme="dark"] .tunnel-group-toggle:hover {
+  background: #223147;
+}
+:root[data-theme="dark"] .tunnel-group-toggle strong {
+  color: #e9eeff;
+}
+:root[data-theme="dark"] .tunnel-group-caret,
+:root[data-theme="dark"] .tunnel-group-caption,
+:root[data-theme="dark"] .tunnel-group-count {
+  color: #94a3b8;
+}
+
+/* 表格视图的分组行：整行合并，仅承载分组头按钮 */
+.tunnels-table .tunnel-group-row td {
+  padding: 8px 12px 2px;
+  border-bottom: none;
+}
+.tunnel-card,
+.zero {
+  padding: 16px;
+  border: 1px solid #dce4ef;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 4px 16px #21365308;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+:root[data-theme="dark"] .tunnel-card,
+:root[data-theme="dark"] .zero {
+  border-color: #2c3c55;
+  background: #172235;
+  box-shadow: none;
+}
+.tunnel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+.tunnel-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+.status {
+  padding: 3px 8px;
+  border-radius: 12px;
+  color: #62718a;
+  background: #edf1f6;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.status.running {
+  color: #08704d;
+  background: #d9f5e9;
+}
+
+/* 启动/停止过渡态用中性蓝底，与灰色「已停止」区分开，反馈更明确 */
+.status.starting,
+.status.stopping {
+  color: #1d4ed8;
+  background: #dbeafe;
+}
+:root[data-theme="dark"] .status.starting,
+:root[data-theme="dark"] .status.stopping {
+  color: #93c5fd;
+  background: #1e3a8a;
+}
+
+.status.reconnecting,
+.status.paused {
+  color: #9a5b00;
+  background: #fff2cc;
+}
+
+:root[data-theme="dark"] .status.reconnecting,
+:root[data-theme="dark"] .status.paused {
+  color: #ffd47a;
+  background: #4a3507;
+}
+:root[data-theme="dark"] .status.running {
+  color: #6ee7b7;
+  background: #064e3b;
+}
+.status.error {
+  color: #ab2b47;
+  background: #fde5ea;
+}
+:root[data-theme="dark"] .status.error {
+  color: #fca5a5;
+  background: #7f1d1d;
+}
+.error-text {
+  color: #b13a54;
+  font-size: 12px;
+  margin: 0;
+  line-height: 1.45;
+}
+.error-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+}
+:root[data-theme="dark"] .error-box {
+  background: #2a151b;
+  border-color: #5c1d28;
+}
+.error-action-btn {
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #d93856;
+  background: #fde5ea;
+  color: #ab2b47;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-block;
+}
+:root[data-theme="dark"] .error-action-btn {
+  background: #401b24;
+  border-color: #7f3d4e;
+  color: #ff94a8;
+}
+
+/* 错误卡片内的操作按钮组：允许换行，避免窄窗口下被挤压 */
+.error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.error-actions .error-action-btn {
+  margin-top: 0;
+}
+
+/* 诊断日志输出：等宽字体、可滚动、只读 */
+.diagnostics-output {
+  width: 100%;
+  margin: 8px 0 12px;
+  padding: 10px;
+  border: 1px solid #cbd7e6;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+:root[data-theme="dark"] .diagnostics-output {
+  border-color: #40516b;
+  background: #111a29;
+}
+
+/* 卡片动作按钮（修复换行变形问题） */
+.actions {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.actions button {
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #53637d;
+  background: #edf2f8;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+:root[data-theme="dark"] .actions button {
+  color: #bfcae0;
+  background: #25354d;
+}
+.actions button:hover {
+  opacity: 0.9;
+}
+.btn-start {
+  background: #3577de !important;
+  color: #fff !important;
+}
+.btn-stop {
+  background: #ea580c !important;
+  color: #fff !important;
+}
+.actions button.danger-link {
+  color: #d93856;
+  background: #fde5ea;
+}
+:root[data-theme="dark"] .actions button.danger-link {
+  color: #ff94a8;
+  background: #401b24;
+}
+
+/* 表格视图 Table View (紧凑、自适应无横向滚动) */
+.table-wrapper {
+  margin-top: 20px;
+  border: 1px solid #dce4ef;
+  border-radius: 12px;
+  background: #fff;
+  overflow: hidden;
+  box-shadow: 0 4px 16px #21365306;
+}
+:root[data-theme="dark"] .table-wrapper {
+  border-color: #2c3c55;
+  background: #172235;
+  box-shadow: none;
+}
+.tunnels-table {
+  width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
+  text-align: left;
+}
+.tunnels-table th {
+  padding: 10px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  white-space: nowrap;
+}
+:root[data-theme="dark"] .tunnels-table th {
+  background: #131c2b;
+  border-color: #2c3c55;
+  color: #94a3b8;
+}
+.tunnels-table td {
+  padding: 10px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+:root[data-theme="dark"] .tunnels-table td {
+  border-color: #223147;
+}
+.tunnels-table tr:last-child td {
+  border-bottom: none;
+}
+.table-title-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.table-title-cell strong {
+  font-size: 13px;
+}
+.table-error-hint {
+  font-size: 11px;
+  color: #e11d48;
+  margin-top: 3px;
+}
+.table-route-cell {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.port-badge {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+:root[data-theme="dark"] .port-badge {
+  background: #1e3a8a;
+  color: #93c5fd;
+}
+.table-dest-desc {
+  font-size: 11px;
+  color: #475569;
+}
+:root[data-theme="dark"] .table-dest-desc {
+  color: #94a3b8;
+}
+.table-dest-desc code {
+  font-family: ui-monospace, Consolas, monospace;
+  background: #f1f5f9;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+:root[data-theme="dark"] .table-dest-desc code {
+  background: #1e293b;
+}
+.table-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.btn-sm {
+  border: 0;
+  border-radius: 5px;
+  padding: 4px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #475569;
+  background: #f1f5f9;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+:root[data-theme="dark"] .btn-sm {
+  color: #cbd5e1;
+  background: #24344d;
+}
+.btn-sm:hover {
+  opacity: 0.9;
+}
+
+/* 视图自适应规则 */
+.view-grid .table-wrapper {
+  display: none;
+}
+.view-table .tunnels-grid {
+  display: none;
+}
+/* 屏幕不够宽时，无论如何自动切为表格视图，防止卡片被挤压变形 */
+@media (max-width: 900px) {
+  .view-grid .tunnels-grid {
+    display: none !important;
+  }
+  .view-grid .table-wrapper {
+    display: block !important;
+  }
+}

@@ -1,0 +1,83 @@
+import type { FormEvent } from "react";
+import type { Host, Tunnel, TunnelForm, TunnelType } from "../../types";
+import { Field, Modal } from "../Modal";
+
+export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
+  showAdvanced, setShowAdvanced, conflict, error, close, save, remove, randomPort }: {
+  editing: string | null; form: TunnelForm; setForm: (form: TunnelForm) => void; hosts: Host[];
+  advancedMode: boolean; showAdvanced: boolean; setShowAdvanced: (show: boolean) => void;
+  conflict?: Tunnel; error: string; close: () => void; save: (event: FormEvent) => void;
+  remove: (name: string) => Promise<void>; randomPort: () => Promise<void>;
+}) {
+  const patch = (value: Partial<TunnelForm>) => setForm({ ...form, ...value });
+  const remote = form.kind === "remote";
+  const dynamic = form.kind === "dynamic";
+  const mode = (kind: TunnelType, title: string, detail: string) => <button type="button"
+    className={`mode-btn ${form.kind === kind ? "active" : ""}`} onClick={() => patch({ kind })}>
+    <strong>{title}</strong><small>{detail}</small></button>;
+  return <Modal title={editing ? "编辑 Tunnel" : "新建 Tunnel"} close={close}>
+    <form onSubmit={save}>
+      {advancedMode && <><label>转发模式</label><div className="mode-selector">
+        {mode("local", "本地端口转发 (-L)", "将远端内网端口映射到本机")}
+        {mode("dynamic", "SOCKS5 代理 (-D)", "开放全功能动态代理网关")}
+        {mode("remote", "远程反向转发 (-R)", "将 SSH 服务端绑定端口转发到本地服务")}
+      </div></>}
+      <Field label="名称 (用于标记区分)" value={form.name} set={(name) => patch({ name })} />
+      <label>连接目标服务器<select value={form.hostName} required
+        onChange={(event) => patch({ hostName: event.target.value })}>
+        <option value="" disabled>选择服务器</option>
+        {hosts.map((host) => <option key={host.id} value={host.name}>{host.name} ({host.username}@{host.hostname})</option>)}
+      </select></label>
+      <div className="pair">{remote ? <Field label="本地目标地址" value={form.localHost}
+        set={(localHost) => patch({ localHost })} /> : <label>本地监听地址<select
+          value={form.localHost} onChange={(event) => patch({ localHost: event.target.value })}>
+          <option value="127.0.0.1">127.0.0.1 (仅本机回环访问)</option>
+          <option value="0.0.0.0">0.0.0.0 (所有本地接口)</option><option value="localhost">localhost</option>
+        </select></label>}<div className="field-with-button"><Field
+         label={dynamic ? "本地 SOCKS5 监听端口" : remote ? "本地目标端口" : "本地监听端口"}
+         type="number" min={1} max={65535} step={1} value={form.localPort}
+         set={(localPort) => patch({ localPort: Number(localPort) })} />
+        {!remote && <button type="button" className="inline-random-btn" title="随机分配一个空闲端口"
+          onClick={() => void randomPort()}>随机</button>}</div></div>
+      {conflict && !remote && <small className="field-hint field-hint-warn">
+        本地端口 {form.localHost}:{form.localPort} 已被转发「{conflict.name}」占用，两者无法同时启动，请改用其它端口。
+      </small>}
+      {dynamic ? <div className="auth-hint-card"><p><strong>SOCKS5 动态代理使用提示：</strong></p>
+        <p>启动后配置 <code>socks5://{form.localHost}:{form.localPort}</code> 即可通过远端服务器访问网络。</p>
+      </div> : <div className="pair"><Field
+        label={remote ? "远程绑定地址 (通常 0.0.0.0 或 127.0.0.1)" : "远端目标主机"}
+        value={form.remoteHost} set={(remoteHost) => patch({ remoteHost })} />
+        <Field label={remote ? "远程绑定端口 (SSH 服务端监听)" : "远端目标端口"} type="number"
+          min={1} max={65535} step={1} value={form.remotePort}
+          set={(remotePort) => patch({ remotePort: Number(remotePort) })} /></div>}
+      {remote && <div className="auth-hint-card"><p><strong>Remote 监听范围由 SSH 服务端决定：</strong></p>
+        <p><code>0.0.0.0</code> 等非回环绑定需要服务端 <code>sshd</code> 允许 <code>GatewayPorts</code>；
+          本控件不会改写本地目标地址。</p></div>}
+      {(!advancedMode || form.kind === "local") && <label className="check"><input type="checkbox"
+        checked={form.autoOpenBrowser} onChange={(event) => patch({ autoOpenBrowser: event.target.checked })} />
+        启动成功后自动打开系统默认浏览器</label>}
+      <label className="check"><input type="checkbox" checked={form.autoStart}
+        onChange={(event) => patch({ autoStart: event.target.checked })} />
+        应用启动时自动启动</label>
+      <label className="check"><input type="checkbox" checked={form.autoReconnect}
+        onChange={(event) => patch({ autoReconnect: event.target.checked })} />
+        异常断开后自动重连</label>
+      {advancedMode && <div className="accordion-section"><button type="button" className="accordion-toggle"
+        onClick={() => setShowAdvanced(!showAdvanced)}><span>{showAdvanced ? "▼" : "▶"} 隧道高级参数</span></button>
+        {showAdvanced && <div className="accordion-content">
+          {form.kind === "local" && <label className="check"><input type="checkbox" checked={form.gatewayPorts}
+            onChange={(event) => patch({ gatewayPorts: event.target.checked })} />
+            开启网关端口转发 (-g / GatewayPorts，允许局域网设备连接本地监听端口)</label>}
+          <label>自定义 OpenSSH 选项 (-o 参数，每行一条)<textarea rows={2}
+            value={form.customOptionsText} placeholder="ExitOnForwardFailure=yes"
+            onChange={(event) => patch({ customOptionsText: event.target.value })} /></label>
+        </div>}
+      </div>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="form-actions">{editing && <button type="button" className="danger"
+        onClick={() => void remove(editing)}>删除 Tunnel</button>}
+        <button className="primary submit" style={{ marginLeft: editing ? "0" : "auto" }}>保存 Tunnel</button>
+      </div>
+    </form>
+  </Modal>;
+}

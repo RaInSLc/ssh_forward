@@ -31,7 +31,7 @@ const makeHost = () => ({
   enabled: true,
 });
 
-/** 反向转发隧道：基础模式下其 type 会被强制改写为 local（见文件末尾的现状记录测试）。 */
+/** 反向转发隧道：用于验证基础模式编辑与 Remote 展示语义。 */
 const makeRemoteTunnel = () => ({
   id: "tunnel-remote",
   name: "expose-web",
@@ -118,6 +118,18 @@ function tunnelCardButton(label: string): HTMLElement {
   return within(container as HTMLElement).getByRole("button", { name: label });
 }
 
+function tunnelCard(): HTMLElement {
+  const container = document.querySelector(".tunnels-grid .tunnel-card");
+  if (!container) throw new Error("未找到隧道卡片");
+  return container as HTMLElement;
+}
+
+function tunnelTable(): HTMLElement {
+  const container = document.querySelector(".table-wrapper");
+  if (!container) throw new Error("未找到隧道表格");
+  return container as HTMLElement;
+}
+
 /* ------------------------------------------------------------------ */
 /* 测试                                                                */
 /* ------------------------------------------------------------------ */
@@ -127,6 +139,158 @@ beforeEach(() => {
   localStorage.clear();
   invoke.mockReset();
   cleanup();
+});
+
+describe("批量转发操作", () => {
+  it("读取快照期间取消，不发送任何转发命令", async () => {
+    await renderApp([makeRemoteTunnel()]);
+    let resolveSnapshot!: (value: ReturnType<typeof makeSnapshot>) => void;
+    invoke.mockImplementation(() => new Promise((resolve) => { resolveSnapshot = resolve; }));
+    fireEvent.click(screen.getByLabelText("全选"));
+    fireEvent.click(screen.getByRole("button", { name: "批量启动" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消剩余任务" }));
+    invoke.mockImplementation(async (command: string) => command === "get_snapshot" ? makeSnapshot([makeRemoteTunnel()]) : undefined);
+    resolveSnapshot(makeSnapshot([makeRemoteTunnel()]));
+    await screen.findByText(/批量操作已取消：成功 0，跳过 0，失败 0，未执行 1/);
+    expect(invoke.mock.calls.some(([command]) => command === "start_tunnel")).toBe(false);
+  });
+
+  it("失败重试遇到快照异常时保留重试入口", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_snapshot") return makeSnapshot([makeRemoteTunnel()]);
+      throw new Error("failed");
+    });
+    render(<App />);
+    await within(hostList()).findByText(HOST_NAME);
+    fireEvent.click(screen.getByLabelText("全选"));
+    fireEvent.click(screen.getByRole("button", { name: "批量停止" }));
+    await screen.findByText(/跳过 1/);
+    await waitFor(() => expect((screen.getByRole("button", { name: "批量启动" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "批量启动" }));
+    await screen.findByText(/失败 1/);
+    await waitFor(() => expect((screen.getByRole("button", { name: "重试失败项（1）" }) as HTMLButtonElement).disabled).toBe(false));
+    invoke.mockRejectedValue(new Error("offline"));
+    fireEvent.click(screen.getByRole("button", { name: "重试失败项（1）" }));
+    await screen.findByText(/批量操作未执行：Error: offline/);
+    await waitFor(() => expect((screen.getByRole("button", { name: "重试失败项（1）" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(invoke.mock.calls.filter(([command]) => command === "start_tunnel")).toHaveLength(1);
+  });
+
+  it("取消等待当前操作完成，保留进度且不执行剩余任务", async () => {
+    const tunnels = [makeRemoteTunnel(), { ...makeRemoteTunnel(), id: "second", name: "second" }];
+    let finish!: () => void;
+    invoke.mockImplementation((command: string) => command === "get_snapshot"
+      ? Promise.resolve(makeSnapshot(tunnels))
+      : new Promise<void>((resolve) => { finish = resolve; }));
+    render(<App />);
+    await within(hostList()).findByText(HOST_NAME);
+    fireEvent.click(screen.getByLabelText("全选"));
+    fireEvent.click(screen.getByRole("button", { name: "批量启动" }));
+    await screen.findByText("正在启动：expose-web");
+    expect(screen.getByText("已处理 0/2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "取消剩余任务" }));
+    expect((screen.getByRole("button", { name: "等待当前操作结束" }) as HTMLButtonElement).disabled).toBe(true);
+    finish();
+    await screen.findByText(/批量操作已取消：成功 1，跳过 0，失败 0，未执行 1/);
+    expect(screen.getByText("已处理 1/2")).toBeTruthy();
+    expect(invoke.mock.calls.filter(([command]) => command === "start_tunnel")).toHaveLength(1);
+  });
+
+  it("失败重试独立于当前选择，读取新快照并仅重试原操作失败项", async () => {
+    const tunnels = [makeRemoteTunnel(), { ...makeRemoteTunnel(), id: "second", name: "second" }];
+    let retry = false;
+    invoke.mockImplementation(async (command: string, payload?: { name: string }) => {
+      if (command === "get_snapshot") return makeSnapshot(retry
+        ? [{ ...tunnels[0], name: "renamed" }, tunnels[1]] : tunnels);
+      if (command === "start_tunnel" && payload?.name === "expose-web") throw new Error("busy");
+    });
+    render(<App />);
+    await within(hostList()).findByText(HOST_NAME);
+    fireEvent.click(screen.getByLabelText("全选"));
+    fireEvent.click(screen.getByRole("button", { name: "批量启动" }));
+    await screen.findByText(/成功 1，跳过 0，失败 1/);
+    await waitFor(() => expect((screen.getByRole("button", { name: "清空选择" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "清空选择" }));
+    retry = true;
+    fireEvent.click(screen.getByRole("button", { name: "重试失败项（1）" }));
+    await screen.findByText(/成功 1，跳过 0，失败 0/);
+    expect(invoke.mock.calls.filter(([command]) => command === "start_tunnel").map(([, payload]) => payload.name)).toEqual(["expose-web", "second", "renamed"]);
+    expect(screen.queryByRole("button", { name: /重试失败项/ })).toBeNull();
+  });
+
+  it("批量忙碌时保存表单显示原因并保留输入，不误报成功", async () => {
+    let finish!: () => void;
+    invoke.mockImplementation((command: string) => command === "get_snapshot"
+      ? Promise.resolve(makeSnapshot([makeRemoteTunnel()]))
+      : new Promise<void>((resolve) => { finish = resolve; }));
+    render(<App />);
+    await within(hostList()).findByText(HOST_NAME);
+    fireEvent.click(screen.getByLabelText("全选"));
+    fireEvent.click(screen.getByRole("button", { name: "批量启动" }));
+    await screen.findByText("正在启动：expose-web");
+    fireEvent.click(within(hostList()).getByRole("button", { name: new RegExp(HOST_NAME) }));
+    fireEvent.change(await screen.findByLabelText("SSH 端口"), { target: { value: "2222" } });
+    clickSubmit("保存服务器");
+    await waitFor(() => expect(screen.getAllByText(/批量任务进行中/).length).toBeGreaterThan(0));
+    expect((screen.getByLabelText("SSH 端口") as HTMLInputElement).value).toBe("2222");
+    expect(invoke.mock.calls.some(([command]) => command === "edit_host")).toBe(false);
+    finish();
+    await screen.findByText(/成功 1，跳过 0，失败 0/);
+  });
+
+  it("全选后跳过运行和禁用条目，失败后继续执行并汇总", async () => {
+    const tunnels = [
+      { ...makeRemoteTunnel(), id: "a", name: "running" },
+      { ...makeRemoteTunnel(), id: "b", name: "disabled", enabled: false },
+      { ...makeRemoteTunnel(), id: "c", name: "bad" },
+      { ...makeRemoteTunnel(), id: "d", name: "good" },
+    ];
+    const snapshot = { ...makeSnapshot(tunnels), statuses: { running: { state: "running" } } };
+    invoke.mockImplementation(async (command: string, payload?: { name: string }) => {
+      if (command === "get_snapshot") return snapshot;
+      if (command === "start_tunnel" && payload?.name === "bad") throw new Error("port busy");
+    });
+    render(<App />);
+    await within(hostList()).findByText(HOST_NAME);
+    fireEvent.click(screen.getByLabelText("全选"));
+    fireEvent.click(screen.getByRole("button", { name: "批量启动" }));
+    await screen.findByText(/成功 1，跳过 2，失败 1/);
+    expect(invoke.mock.calls.filter(([command]) => command === "start_tunnel").map(([, payload]) => payload.name)).toEqual(["bad", "good"]);
+    expect(screen.getByRole("status").textContent).toContain("port busy");
+  });
+
+  it("按服务器选择与跨视图勾选一致，停止只处理选中的活动条目", async () => {
+    const tunnels = [makeRemoteTunnel(), { ...makeRemoteTunnel(), id: "other", name: "other", host_id: "host-2" }];
+    const snapshot = {
+      ...makeSnapshot(tunnels),
+      statuses: { "expose-web": { state: "starting" }, other: { state: "running" } },
+    };
+    invoke.mockImplementation(async (command: string) => command === "get_snapshot" ? snapshot : undefined);
+    render(<App />);
+    await within(hostList()).findByText(HOST_NAME);
+    fireEvent.change(screen.getByLabelText("按服务器选择"), { target: { value: "host-1" } });
+    expect(screen.getAllByLabelText("选择 expose-web").every((node) => (node as HTMLInputElement).checked)).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "批量停止" }));
+    await screen.findByText(/成功 1，跳过 0，失败 0/);
+    expect(invoke.mock.calls.filter(([command]) => command === "stop_tunnel").map(([, payload]) => payload.name)).toEqual(["expose-web"]);
+  });
+
+  it("执行期间阻止重复提交，快照失败时不发启动命令", async () => {
+    await renderApp([makeRemoteTunnel()]);
+    fireEvent.click(screen.getByLabelText("全选"));
+    let rejectSnapshot!: (reason: Error) => void;
+    invoke.mockImplementation((command: string) => command === "get_snapshot"
+      ? new Promise((_resolve, reject) => { rejectSnapshot = reject; }) : Promise.resolve());
+    const button = screen.getByRole("button", { name: "批量启动" }) as HTMLButtonElement;
+    fireEvent.click(button);
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    invoke.mockImplementation(async (command: string) => command === "get_snapshot" ? makeSnapshot([makeRemoteTunnel()]) : undefined);
+    rejectSnapshot(new Error("offline"));
+    await screen.findByText(/批量操作未执行：Error: offline/);
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(invoke.mock.calls.some(([command]) => command === "start_tunnel")).toBe(false);
+  });
 });
 
 describe("基础模式下的保存语义", () => {
@@ -186,13 +350,7 @@ describe("基础模式下的保存语义", () => {
 });
 
 describe("隧道保存语义", () => {
-  it("现状记录：基础模式下编辑反向转发隧道会被改写为本地转发", async () => {
-    // 本用例记录的是**当前实现的行为**，不是期望行为。
-    // `saveTunnel` 在基础模式下把 kind 硬编码为 "local"（App.tsx:443），
-    // 而隧道卡片的「编辑」按钮未受 advancedMode 守卫（App.tsx:995），
-    // 因此基础模式下编辑一条 -R 隧道会静默把它变成 -L。
-    // 该行为源自 v0.1.15 的「基础/高级模式分级」设计，不属于 P0 的 A1 修复范围。
-    // 一旦该问题被修复，本用例应当失败——届时应改写为断言原值被保留。
+  it("基础模式下编辑反向转发保留类型与隐藏字段", async () => {
     await renderApp([makeRemoteTunnel()]);
 
     fireEvent.click(tunnelCardButton("编辑"));
@@ -205,8 +363,138 @@ describe("隧道保存语义", () => {
 
     const payload = payloadOf("edit_tunnel");
     expect(payload.originalName).toBe("expose-web");
-    expect(payload.input.kind).toBe("local");
-    expect(payload.input.gatewayPorts).toBe(false);
-    expect(payload.input.customOptions).toBe(null);
+    expect(payload.input.kind).toBe("remote");
+    expect(payload.input.localHost).toBe("127.0.0.1");
+    expect(payload.input.remoteHost).toBe("0.0.0.0");
+    expect(payload.input.gatewayPorts).toBe(true);
+    expect(payload.input.customOptions).toEqual(["ExitOnForwardFailure=yes"]);
+    expect(payload.input.autoStart).toBe(false);
+    expect(payload.input.autoReconnect).toBe(true);
+  });
+
+  it("基础模式下编辑动态隧道不会强制改为 local 或恢复远端字段", async () => {
+    const dynamic = {
+      ...makeRemoteTunnel(),
+      id: "dynamic", name: "proxy", type: "dynamic",
+      local: { host: "127.0.0.1", port: 1080 }, remote: undefined,
+      gateway_ports: false, custom_options: ["ExitOnForwardFailure=yes"],
+    };
+    await renderApp([dynamic]);
+    fireEvent.click(tunnelCardButton("编辑"));
+    clickSubmit("保存 Tunnel");
+    await waitFor(() => expect(invoke.mock.calls.some(([command]) => command === "edit_tunnel")).toBe(true));
+    const input = payloadOf("edit_tunnel").input;
+    expect(input.kind).toBe("dynamic");
+    expect(input.remoteHost).toBe(null);
+    expect(input.remotePort).toBe(null);
+    expect(input.customOptions).toEqual(["ExitOnForwardFailure=yes"]);
+  });
+});
+
+describe("隧道状态与展示模型", () => {
+  it("禁用的 Tunnel 和服务器下的 Tunnel 均不可单项启动", async () => {
+    const disabledTunnel = { ...makeRemoteTunnel(), enabled: false };
+    await renderApp([disabledTunnel]);
+    expect((within(tunnelCard()).getByRole("button", { name: "启动" }) as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
+    const snapshot = makeSnapshot([makeRemoteTunnel()]);
+    snapshot.config.hosts[0].enabled = false;
+    invoke.mockImplementation(async (command: string) => command === "get_snapshot" ? snapshot : undefined);
+    render(<App />);
+    await within(hostList()).findByText(HOST_NAME);
+    expect((within(tunnelCard()).getByRole("button", { name: "启动" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("starting 在双视图显示启动中且单项按钮不可再次启动", async () => {
+    const snapshot = { ...makeSnapshot([makeRemoteTunnel()]), statuses: { "expose-web": { state: "starting" } } };
+    invoke.mockImplementation(async (command: string) => command === "get_snapshot" ? snapshot : undefined);
+    render(<App />);
+    await within(hostList()).findByText(HOST_NAME);
+
+    expect(tunnelCard().querySelector(".status")?.textContent).toBe("启动中");
+    expect(tunnelTable().querySelector(".status")?.textContent).toBe("启动中");
+    const buttons = [
+      within(tunnelCard()).getByRole("button", { name: "启动中" }),
+      within(tunnelTable()).getByRole("button", { name: "启动中" }),
+    ] as HTMLButtonElement[];
+    expect(buttons.every((button) => button.disabled)).toBe(true);
+    fireEvent.click(buttons[0]);
+    expect(invoke.mock.calls.some(([command]) => command === "start_tunnel")).toBe(false);
+  });
+
+  it("reconnecting 显示重连等待且按钮允许停止取消", async () => {
+    const snapshot = { ...makeSnapshot([makeRemoteTunnel()]), statuses: {
+      "expose-web": { state: "reconnecting", message: "network down\n约 2 秒后重试" },
+    } };
+    invoke.mockImplementation(async (command: string) => command === "get_snapshot" ? snapshot : undefined);
+    render(<App />);
+    await within(hostList()).findByText(HOST_NAME);
+
+    expect(tunnelCard().querySelector(".status")?.textContent).toBe("重连等待");
+    const button = within(tunnelCard()).getByRole("button", { name: "取消重连" });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(invoke.mock.calls.some(([command]) => command === "stop_tunnel")).toBe(true));
+  });
+
+  it("paused 在双视图显示手动重试且批量启动不会跳过", async () => {
+    const snapshot = { ...makeSnapshot([makeRemoteTunnel()]), statuses: {
+      "expose-web": { state: "paused", message: "自动重连已暂停：连续失败 8 次。\n请手动重试。" },
+    } };
+    invoke.mockImplementation(async (command: string) => command === "get_snapshot" ? snapshot : undefined);
+    render(<App />);
+    await within(hostList()).findByText(HOST_NAME);
+
+    expect(tunnelCard().querySelector(".status")?.textContent).toBe("重连已暂停");
+    expect(tunnelTable().querySelector(".status")?.textContent).toBe("重连已暂停");
+    fireEvent.click(within(tunnelCard()).getByRole("button", { name: "手动重试" }));
+    await waitFor(() => expect(invoke.mock.calls.filter(([command]) => command === "start_tunnel")).toHaveLength(1));
+
+    fireEvent.click(screen.getByLabelText("全选"));
+    fireEvent.click(screen.getByRole("button", { name: "批量启动" }));
+    await waitFor(() => expect(invoke.mock.calls.filter(([command]) => command === "start_tunnel")).toHaveLength(2));
+    expect(screen.getByText(/成功 1，跳过 0，失败 0/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "批量停止" }));
+    await waitFor(() => expect(invoke.mock.calls.filter(([command]) => command === "stop_tunnel")).toHaveLength(1));
+  });
+
+  it("Remote 在卡片和表格统一显示远端绑定到本地目标且不称公网", async () => {
+    await renderApp([makeRemoteTunnel()]);
+    for (const view of [tunnelCard(), tunnelTable()]) {
+      expect(view.textContent).toContain("远端绑定");
+      expect(view.textContent).toContain("0.0.0.0:8080");
+      expect(view.textContent).toContain("本地目标");
+      expect(view.textContent).toContain("127.0.0.1:3000");
+      expect(view.textContent).not.toContain("公网");
+    }
+  });
+});
+
+describe("GatewayPorts 表单行为", () => {
+  it("Local 勾选 GatewayPorts 不改写本地监听地址", async () => {
+    localStorage.setItem("ssh-forward-advanced-mode", "true");
+    const local = { ...makeRemoteTunnel(), type: "local", gateway_ports: false,
+      local: { host: "127.0.0.1", port: 3000 }, remote: { host: "db.internal", port: 5432 } };
+    await renderApp([local]);
+    fireEvent.click(tunnelCardButton("编辑"));
+    const address = screen.getByLabelText("本地监听地址") as HTMLSelectElement;
+    expect(address.value).toBe("127.0.0.1");
+    fireEvent.click(screen.getByLabelText(/开启网关端口转发/));
+    expect(address.value).toBe("127.0.0.1");
+  });
+
+  it("Remote 隐藏本地 GatewayPorts 控件并提示服务端 sshd 依赖", async () => {
+    localStorage.setItem("ssh-forward-advanced-mode", "true");
+    await renderApp([makeRemoteTunnel()]);
+    fireEvent.click(tunnelCardButton("编辑"));
+    expect(screen.queryByLabelText(/开启网关端口转发/)).toBeNull();
+    expect(screen.getByText(/需要服务端/).textContent).toContain("GatewayPorts");
+    expect(screen.queryByRole("button", { name: "随机" })).toBeNull();
+    const target = screen.getByLabelText("本地目标地址") as HTMLInputElement;
+    expect(target.value).toBe("127.0.0.1");
+    fireEvent.change(target, { target: { value: "192.168.1.20" } });
+    clickSubmit("保存 Tunnel");
+    await waitFor(() => expect(payloadOf("edit_tunnel").input.localHost).toBe("192.168.1.20"));
   });
 });

@@ -1,0 +1,379 @@
+/* 弹窗与通用组件 */
+.zero h2 {
+  margin-bottom: 8px;
+  font-size: 17px;
+}
+.zero p {
+  margin-bottom: 0;
+  color: #71809a;
+}
+.modal-bg {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: #18233755;
+  backdrop-filter: blur(5px);
+  z-index: 100;
+}
+.modal {
+  width: min(530px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 21px;
+  border: 1px solid #d7e0ec;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 25px 80px #17233b33;
+}
+:root[data-theme="dark"] .modal {
+  border-color: #40516b;
+  background: #172235;
+}
+.modal header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 18px;
+}
+.modal h2 {
+  margin: 0;
+  font-size: 19px;
+}
+.modal header button {
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font-size: 22px;
+}
+.modal form,
+.modal label {
+  display: grid;
+  gap: 7px;
+}
+.modal form {
+  gap: 14px;
+}
+.modal label {
+  color: #5e6e88;
+  font-size: 13px;
+}
+:root[data-theme="dark"] .modal label {
+  color: #b9c5d8;
+}
+.modal input,
+.modal select {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #cbd7e6;
+  border-radius: 8px;
+  color: inherit;
+  background: #fff;
+  outline: none;
+}
+/* 覆盖上方 `outline: none`：弹窗内的输入框与下拉框原本没有焦点指示。 */
+.modal input:focus-visible,
+.modal select:focus-visible {
+  outline: 2px solid #3577de;
+  outline-offset: 2px;
+}
+:root[data-theme="dark"] .modal input:focus-visible,
+:root[data-theme="dark"] .modal select:focus-visible {
+  outline-color: #7fb0ff;
+}
+:root[data-theme="dark"] .modal input,
+:root[data-theme="dark"] .modal select {
+  border-color: #40516b;
+  background: #111a29;
+}
+.modal input:focus,
+.modal select:focus {
+  border-color: #3577de;
+  box-shadow: 0 0 0 3px #3577de22;
+}
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.check {
+  display: flex !important;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+}
+.check input {
+  width: auto;
+}
+.submit {
+  margin-top: 4px;
+}
+.wizard-steps {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.wizard-steps span {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid #cbd5e1;
+  border-radius: 50%;
+  color: #64748b;
+  font-weight: 700;
+}
+.wizard-steps span[aria-current="step"] {
+  border-color: #2563eb;
+  color: #fff;
+  background: #2563eb;
+}
+@media (max-width: 760px) {
+  main {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+    grid-template-columns: 1fr;
+  }
+  aside {
+    height: auto;
+    min-height: auto;
+    overflow: visible;
+    border-right: 0;
+    border-bottom: 1px solid #dce4ef;
+  }
+  .host-list {
+    display: none;
+  }
+  .workspace {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    padding: 24px 16px;
+  }
+  .workspace > header {
+    align-items: flex-start;
+  }
+  .header-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+.config-path {
+  display: block;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10px;
+}
+.form-error {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid #efb8c3;
+  border-radius: 8px;
+  color: #a52843;
+  background: #fff1f3;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] .form-error {
+  border-color: #7f3d4e;
+  color: #ffc4cf;
+  background: #3a1d29;
+}
+.about-link {
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  color: #3577de;
+  background: transparent;
+  font-size: 11px;
+  text-align: left;
+}
+.about p {
+  margin-bottom: 10px;
+  color: #5e6e88;
+}
+.about a {
+  color: #3577de;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] .about p {
+  color: #b9c5d8;
+}
+.danger {
+  border: 0;
+  border-radius: 8px;
+  padding: 10px 14px;
+  color: #fff;
+  font-weight: 800;
+  background: #d93856;
+}
+.form-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.update-box {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f0f4f9;
+  border: 1px solid #dce4ef;
+}
+:root[data-theme="dark"] .update-box {
+  background: #172336;
+  border-color: #2c3c55;
+}
+.update-status {
+  font-size: 13px;
+  color: #51627e;
+  margin-bottom: 8px;
+  word-break: break-all;
+}
+:root[data-theme="dark"] .update-status {
+  color: #9bb0d3;
+}
+.update-progress-track {
+  width: 100%;
+  height: 6px;
+  background: #d8e2ef;
+  border-radius: 3px;
+  overflow: hidden;
+  margin: 8px 0;
+}
+:root[data-theme="dark"] .update-progress-track {
+  background: #25354d;
+}
+.update-progress-fill {
+  height: 100%;
+  background: #3577de;
+  transition: width 0.2s ease;
+}
+.update-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.update-btn {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid #3577de;
+  background: #3577de;
+  color: #fff;
+  font-weight: 600;
+}
+.update-btn.secondary {
+  background: transparent;
+  color: #3577de;
+}
+:root[data-theme="dark"] .update-btn.secondary {
+  color: #6da2f8;
+  border-color: #6da2f8;
+}
+
+.auth-hint-card {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f0f4f9;
+  border-left: 3px solid #3577de;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #4b5b75;
+}
+:root[data-theme="dark"] .auth-hint-card {
+  background: #172336;
+  color: #9bb0d3;
+  border-left-color: #558ee8;
+}
+.auth-hint-card p {
+  margin: 0 0 4px;
+}
+.auth-hint-card p:last-child {
+  margin-bottom: 0;
+}
+.field-hint {
+  display: block;
+  font-size: 11px;
+  color: #71809a;
+  margin-top: 4px;
+}
+:root[data-theme="dark"] .field-hint {
+  color: #8c9db8;
+}
+/* 警告型字段提示：用于端口冲突这类"保存得下去但启动会失败"的情况 */
+.field-hint-warn {
+  padding: 7px 10px;
+  border: 1px solid #f5c97b;
+  border-radius: 7px;
+  color: #92400e;
+  background: #fffbeb;
+  font-size: 12px;
+  line-height: 1.5;
+}
+:root[data-theme="dark"] .field-hint-warn {
+  border-color: #7c5a1e;
+  color: #fcd34d;
+  background: #2a2113;
+}
+
+.field-with-button {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+.field-with-button label {
+  flex: 1;
+}
+.inline-random-btn {
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid #cfdae9;
+  background: #f0f4f9;
+  color: #3577de;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+:root[data-theme="dark"] .inline-random-btn {
+  background: #172336;
+  border-color: #2c3c55;
+  color: #6da2f8;
+}
+.inline-random-btn:hover {
+  background: #e2ecf9;
+}
+:root[data-theme="dark"] .inline-random-btn:hover {
+  background: #20314a;
+}
+
+/* 连接异常弹窗的原始错误输出 */
+.alert-detail {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid #d7e0ec;
+  border-radius: 8px;
+  background: #f0f4f9;
+  color: #51627e;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  max-height: 180px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] .alert-detail {
+  border-color: #40516b;
+  background: #172336;
+  color: #9bb0d3;
+}

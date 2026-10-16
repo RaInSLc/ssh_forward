@@ -1,0 +1,481 @@
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
+    time::Instant,
+};
+
+use serde::Serialize;
+use ssh_forward_ssh::OpenSshForward;
+
+const STABLE_CONNECTION_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
+
+pub(crate) use crate::runtime_support::{
+    ForwardControl, cleanup_forwards, describe_exit, retry_message, status, statuses_by_name,
+    wait_until_ready,
+};
+
+pub(crate) struct StartTicket {
+    generation: u64,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl StartTicket {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct AppState {
+    pub(crate) config_path: Arc<Mutex<PathBuf>>,
+    pub(crate) config_operation: Arc<Mutex<()>>,
+    pub(crate) runtime: Arc<Mutex<RuntimeStore<OpenSshForward>>>,
+    pub(crate) shutdown: Arc<AtomicBool>,
+    pub(crate) supervisor: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
+    pub(crate) start_workers: Arc<Mutex<Vec<thread::JoinHandle<()>>>>,
+    pub(crate) pending_starts:
+        Arc<Mutex<VecDeque<(String, crate::orchestration::StartSource, u64)>>>,
+    pub(crate) config_generation: Arc<AtomicU64>,
+    pub(crate) auto_start_epoch: Arc<AtomicU64>,
+    pub(crate) supervisor_health: Arc<Mutex<SupervisorHealth>>,
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SupervisorHealth {
+    pub(crate) state: String,
+    pub(crate) message: Option<String>,
+}
+
+pub(crate) struct RuntimeStore<F> {
+    entries: HashMap<String, RuntimeEntry<F>>,
+    next_generation: u64,
+}
+
+struct RuntimeEntry<F> {
+    desired: bool,
+    attempt: u32,
+    open_on_ready: bool,
+    phase: RuntimePhase<F>,
+}
+
+enum RuntimePhase<F> {
+    Starting {
+        generation: u64,
+        cancelled: Arc<AtomicBool>,
+    },
+    Running {
+        forward: Option<F>,
+        since: Instant,
+    },
+    Stopping,
+    Reconnecting {
+        due: Instant,
+        reason: String,
+        alert: crate::retry::AlertKind,
+    },
+    Paused {
+        reason: String,
+        attempt: u32,
+        alert: crate::retry::AlertKind,
+    },
+    Stopped(Option<String>),
+    Error(String),
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TunnelStatus {
+    pub(crate) state: String,
+    pub(crate) message: Option<String>,
+    /// 统一异常弹窗分类：仅 reconnecting / paused 状态携带。
+    pub(crate) alert_kind: Option<String>,
+}
+
+impl<F> RuntimeStore<F> {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            next_generation: 1,
+        }
+    }
+
+    pub(crate) fn set_desired(&mut self, id: &str, desired: bool) {
+        let entry = self
+            .entries
+            .entry(id.into())
+            .or_insert_with(|| RuntimeEntry {
+                desired,
+                attempt: 0,
+                open_on_ready: false,
+                phase: RuntimePhase::Stopped(None),
+            });
+        entry.desired = desired;
+        if !desired {
+            if let RuntimePhase::Starting { cancelled, .. } = &entry.phase {
+                cancelled.store(true, Ordering::Release);
+            }
+            if !matches!(
+                entry.phase,
+                RuntimePhase::Running { .. } | RuntimePhase::Stopping
+            ) {
+                entry.phase = RuntimePhase::Stopped(None);
+                entry.attempt = 0;
+            }
+        }
+    }
+
+    pub(crate) fn begin_start(
+        &mut self,
+        id: &str,
+        set_desired: bool,
+        request_open: bool,
+    ) -> Option<StartTicket> {
+        if set_desired {
+            self.set_desired(id, true);
+        }
+        let entry = self
+            .entries
+            .entry(id.into())
+            .or_insert_with(|| RuntimeEntry {
+                desired: true,
+                attempt: 0,
+                open_on_ready: request_open,
+                phase: RuntimePhase::Stopped(None),
+            });
+        if set_desired
+            && matches!(
+                entry.phase,
+                RuntimePhase::Paused { .. } | RuntimePhase::Error(_) | RuntimePhase::Stopped(_)
+            )
+        {
+            entry.attempt = 0;
+        }
+        entry.open_on_ready |= request_open;
+        if !entry.desired
+            || matches!(
+                entry.phase,
+                RuntimePhase::Starting { .. }
+                    | RuntimePhase::Running { .. }
+                    | RuntimePhase::Stopping
+            )
+        {
+            return None;
+        }
+        let generation = self.next_generation;
+        self.next_generation = self.next_generation.wrapping_add(1).max(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        entry.phase = RuntimePhase::Starting {
+            generation,
+            cancelled: Arc::clone(&cancelled),
+        };
+        Some(StartTicket {
+            generation,
+            cancelled,
+        })
+    }
+
+    pub(crate) fn commit_start(
+        &mut self,
+        id: &str,
+        ticket: &StartTicket,
+        forward: F,
+        now: Instant,
+    ) -> Result<bool, F> {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return Err(forward);
+        };
+        if entry.desired
+            && matches!(&entry.phase, RuntimePhase::Starting { generation, .. } if *generation == ticket.generation)
+        {
+            entry.phase = RuntimePhase::Running {
+                forward: Some(forward),
+                since: now,
+            };
+            let open_browser = entry.open_on_ready;
+            entry.open_on_ready = false;
+            Ok(open_browser)
+        } else {
+            Err(forward)
+        }
+    }
+
+    pub(crate) fn fail_start(
+        &mut self,
+        id: &str,
+        ticket: &StartTicket,
+        error: String,
+        reconnect: bool,
+        now: Instant,
+    ) {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return;
+        };
+        if !matches!(&entry.phase, RuntimePhase::Starting { generation, .. } if *generation == ticket.generation)
+        {
+            return;
+        }
+        schedule_or_error(id, entry, error, reconnect, now);
+    }
+
+    pub(crate) fn cancel_start(&mut self, id: &str, ticket: &StartTicket) {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return;
+        };
+        if matches!(&entry.phase, RuntimePhase::Starting { generation, .. } if *generation == ticket.generation)
+        {
+            ticket.cancelled.store(true, Ordering::Release);
+            entry.desired = false;
+            entry.attempt = 0;
+            entry.open_on_ready = false;
+            entry.phase = RuntimePhase::Stopped(None);
+        }
+    }
+
+    pub(crate) fn fail_spawn(&mut self, id: &str, error: String, reconnect: bool, now: Instant) {
+        let entry = self
+            .entries
+            .entry(id.into())
+            .or_insert_with(|| RuntimeEntry {
+                desired: true,
+                attempt: 0,
+                open_on_ready: false,
+                phase: RuntimePhase::Stopped(None),
+            });
+        if matches!(
+            entry.phase,
+            RuntimePhase::Stopped(_) | RuntimePhase::Reconnecting { .. }
+        ) {
+            schedule_or_error(id, entry, error, reconnect, now);
+        }
+    }
+
+    pub(crate) fn take_forward(&mut self, id: &str) -> Option<F> {
+        match self.entries.get_mut(id).map(|entry| &mut entry.phase) {
+            Some(RuntimePhase::Running { forward, .. }) => forward.take(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn running_ids(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                matches!(
+                    entry.phase,
+                    RuntimePhase::Running {
+                        forward: Some(_),
+                        ..
+                    }
+                )
+                .then_some(id.clone())
+            })
+            .collect()
+    }
+
+    pub(crate) fn finish_probe(
+        &mut self,
+        id: &str,
+        forward: F,
+        result: Result<bool, String>,
+        reason: String,
+        reconnect: bool,
+        now: Instant,
+    ) -> Option<F> {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return Some(forward);
+        };
+        if !entry.desired {
+            entry.phase = RuntimePhase::Stopped(None);
+            return Some(forward);
+        }
+        match result {
+            Ok(true) => {
+                let since = match entry.phase {
+                    RuntimePhase::Running { since, .. } => since,
+                    _ => now,
+                };
+                if now.saturating_duration_since(since) >= STABLE_CONNECTION_WINDOW {
+                    entry.attempt = 0;
+                }
+                entry.phase = RuntimePhase::Running {
+                    forward: Some(forward),
+                    since,
+                };
+                None
+            }
+            Ok(false) => {
+                schedule_or_error(id, entry, reason, reconnect, now);
+                None
+            }
+            Err(error) => {
+                schedule_or_error(id, entry, error, reconnect, now);
+                Some(forward)
+            }
+        }
+    }
+
+    pub(crate) fn due_retries(&self, now: Instant) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter_map(|(id, entry)| match entry.phase {
+                RuntimePhase::Reconnecting { due, .. } if entry.desired && due <= now => {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn cancel(&mut self, id: &str) -> Option<F> {
+        self.set_desired(id, false);
+        let forward = self.take_forward(id);
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.phase = if forward.is_some() {
+                RuntimePhase::Stopping
+            } else {
+                RuntimePhase::Stopped(None)
+            };
+        }
+        forward
+    }
+
+    pub(crate) fn finish_stop(&mut self, id: &str, error: Option<String>) {
+        let entry = self
+            .entries
+            .entry(id.into())
+            .or_insert_with(|| RuntimeEntry {
+                desired: false,
+                attempt: 0,
+                open_on_ready: false,
+                phase: RuntimePhase::Stopped(None),
+            });
+        entry.desired = false;
+        entry.attempt = 0;
+        entry.open_on_ready = false;
+        entry.phase = RuntimePhase::Stopped(error);
+    }
+
+    pub(crate) fn status(&self, id: &str) -> Option<TunnelStatus> {
+        self.entries.get(id).map(|entry| match &entry.phase {
+            RuntimePhase::Starting { .. } => status("starting", None, None),
+            RuntimePhase::Running { .. } => status("running", None, None),
+            RuntimePhase::Stopping => status("stopping", None, None),
+            RuntimePhase::Reconnecting { due, reason, alert } => status(
+                "reconnecting",
+                Some(retry_message(reason, *due)),
+                Some(alert.as_str().into()),
+            ),
+            RuntimePhase::Paused {
+                reason,
+                attempt,
+                alert,
+            } => status(
+                "paused",
+                Some(format!(
+                    "自动重连已暂停：连续失败 {attempt} 次。\n{reason}\n请手动重试。"
+                )),
+                Some(alert.as_str().into()),
+            ),
+            RuntimePhase::Stopped(message) => status("stopped", message.clone(), None),
+            RuntimePhase::Error(message) => status("error", Some(message.clone()), None),
+        })
+    }
+
+    pub(crate) fn is_active(&self, id: &str) -> bool {
+        self.entries.get(id).is_some_and(|entry| {
+            matches!(
+                entry.phase,
+                RuntimePhase::Starting { .. }
+                    | RuntimePhase::Running { .. }
+                    | RuntimePhase::Stopping
+                    | RuntimePhase::Reconnecting { .. }
+            )
+        })
+    }
+    pub(crate) fn has_active(&self) -> bool {
+        self.entries.keys().any(|id| self.is_active(id))
+    }
+    pub(crate) fn running(&self, id: &str) -> Option<&F> {
+        match self.entries.get(id).map(|entry| &entry.phase) {
+            Some(RuntimePhase::Running {
+                forward: Some(value),
+                ..
+            }) => Some(value),
+            _ => None,
+        }
+    }
+    pub(crate) fn drain_running(&mut self) -> Vec<F> {
+        self.entries
+            .drain()
+            .filter_map(|(_, entry)| match entry.phase {
+                RuntimePhase::Running {
+                    forward: Some(forward),
+                    ..
+                } => Some(forward),
+                RuntimePhase::Starting { cancelled, .. } => {
+                    cancelled.store(true, Ordering::Release);
+                    None
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn cancel_starting(&mut self) {
+        for entry in self.entries.values_mut() {
+            if let RuntimePhase::Starting { cancelled, .. } = &entry.phase {
+                cancelled.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    pub(crate) fn clear_inactive(&mut self) {
+        self.entries.retain(|_, entry| {
+            matches!(
+                entry.phase,
+                RuntimePhase::Starting { .. }
+                    | RuntimePhase::Running { .. }
+                    | RuntimePhase::Stopping
+            )
+        });
+    }
+}
+
+fn schedule_or_error<F>(
+    id: &str,
+    entry: &mut RuntimeEntry<F>,
+    error: String,
+    reconnect: bool,
+    now: Instant,
+) {
+    if entry.desired && reconnect {
+        entry.attempt = entry.attempt.saturating_add(1);
+        let permanent = crate::retry::classify_error(&error) == crate::retry::ErrorClass::Permanent;
+        let alert = crate::retry::alert_kind(&error);
+        if permanent || entry.attempt >= crate::retry::MAX_CONSECUTIVE_FAILURES {
+            entry.phase = RuntimePhase::Paused {
+                reason: error,
+                attempt: entry.attempt,
+                alert,
+            };
+        } else {
+            entry.phase = RuntimePhase::Reconnecting {
+                due: now + crate::retry::retry_delay(id, entry.attempt),
+                reason: error,
+                alert,
+            };
+        }
+    } else {
+        entry.phase = RuntimePhase::Error(error);
+    }
+}
+
+#[cfg(test)]
+#[path = "runtime_tests.rs"]
+mod tests;

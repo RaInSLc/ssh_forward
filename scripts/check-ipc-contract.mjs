@@ -41,16 +41,7 @@ const FRONTEND_SRC = "apps/desktop/src";
  * 迫使本表保持精确。目标是让每一条不可达命令都是**已知且有意**的，
  * 而不是悄悄累积。每条命令的最终去向（接线 or 删除）属产品决策。
  */
-const KNOWN_UNUSED = new Map([
-  [
-    "set_config_path",
-    "G1 未实现：界面没有「选择配置文件」入口，暂保留命令以备接线",
-  ],
-  [
-    "validate_config",
-    "界面无「校验配置」入口；各写入路径已各自调用 validate()，暂保留命令以备接线",
-  ],
-]);
+const KNOWN_UNUSED = new Map();
 
 /** 命令名的形状：snake_case。用于把「看起来像命令」的字面量与普通字符串区分开。 */
 const COMMAND_LIKE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
@@ -70,7 +61,7 @@ function readRegisteredCommands() {
   }
   return match[1]
     .split(",")
-    .map((entry) => entry.replace(/\/\/[^\n]*/g, "").trim())
+    .map((entry) => entry.replace(/\/\/[^\n]*/g, "").trim().split("::").at(-1))
     .filter(Boolean);
 }
 

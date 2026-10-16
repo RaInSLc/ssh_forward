@@ -5,14 +5,16 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use serde_json::Value;
 
 pub use model::*;
-pub use validation::{ConfigError, validate};
+pub use validation::{ConfigError, listen_addresses_conflict, validate};
 
 pub const CONFIG_VERSION: u32 = 2;
+static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 pub fn load(path: &Path) -> Result<Config, ConfigError> {
     if !path.exists() {
@@ -48,41 +50,60 @@ pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
         })?;
     }
 
-    let temporary_path = path.with_extension("json.tmp");
     let serialized = serde_json::to_vec_pretty(config).expect("config serialization cannot fail");
-    let mut temporary = fs::File::create(&temporary_path).map_err(|source| ConfigError::Write {
-        path: temporary_path.clone(),
-        source,
-    })?;
-    temporary
-        .write_all(&serialized)
-        .map_err(|source| ConfigError::Write {
-            path: temporary_path.clone(),
+    let (temporary_path, mut temporary) = create_temporary(path)?;
+    let result = (|| {
+        temporary
+            .write_all(&serialized)
+            .and_then(|_| temporary.write_all(b"\n"))
+            .and_then(|_| temporary.sync_all())
+            .map_err(|source| ConfigError::Write {
+                path: temporary_path.clone(),
+                source,
+            })?;
+        drop(temporary);
+        fs::rename(&temporary_path, path).map_err(|source| ConfigError::Replace {
+            temporary_path: temporary_path.clone(),
+            path: path.to_path_buf(),
             source,
         })?;
-    temporary
-        .write_all(b"\n")
-        .map_err(|source| ConfigError::Write {
-            path: temporary_path.clone(),
-            source,
-        })?;
-    temporary.sync_all().map_err(|source| ConfigError::Write {
-        path: temporary_path.clone(),
-        source,
-    })?;
-    drop(temporary);
-
-    // 配置文件包含完整主机清单与凭据密文，尽量收紧为仅属主可读写。
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&temporary_path, fs::Permissions::from_mode(0o600));
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
     }
+    result
+}
 
-    fs::rename(&temporary_path, path).map_err(|source| ConfigError::Replace {
-        temporary_path,
+fn create_temporary(path: &Path) -> Result<(PathBuf, fs::File), ConfigError> {
+    for _ in 0..32 {
+        let sequence = TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temporary_path =
+            path.with_extension(format!("json.{}.{sequence}.tmp", std::process::id()));
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&temporary_path) {
+            Ok(file) => return Ok((temporary_path, file)),
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(source) => {
+                return Err(ConfigError::Write {
+                    path: temporary_path,
+                    source,
+                });
+            }
+        }
+    }
+    Err(ConfigError::Write {
         path: path.to_path_buf(),
-        source,
+        source: std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "cannot reserve temporary config file",
+        ),
     })
 }
 
@@ -148,7 +169,17 @@ fn migrate(value: Value) -> Result<Value, ConfigError> {
         ));
     }
 
-    let found = value.get("version").and_then(Value::as_u64).unwrap_or(1);
+    let found = match value.get("version") {
+        None => 1,
+        Some(version) => version.as_u64().ok_or_else(|| {
+            ConfigError::Validation("configuration version must be a positive integer".into())
+        })?,
+    };
+    if found == 0 {
+        return Err(ConfigError::Validation(
+            "configuration version must be a positive integer".into(),
+        ));
+    }
     if found > u64::from(CONFIG_VERSION) {
         return Err(ConfigError::UnsupportedVersion {
             found: found.min(u64::from(u32::MAX)) as u32,
@@ -196,7 +227,7 @@ mod tests {
 
     fn sample_tunnel() -> Tunnel {
         Tunnel {
-            id: "tunnel-1".into(),
+            id: "11111111-1111-1111-1111-111111111111".into(),
             name: "database".into(),
             host_id: "missing".into(),
             kind: TunnelType::Local,
@@ -213,7 +244,7 @@ mod tests {
 
     fn sample_password_host() -> Host {
         Host {
-            id: "host-1".into(),
+            id: "22222222-2222-2222-2222-222222222222".into(),
             name: "password-host".into(),
             hostname: "example.test".into(),
             port: 22,
@@ -260,7 +291,7 @@ mod tests {
     fn legacy_password_credential_remains_loadable_for_migration() {
         let mut config = Config::default();
         let mut host = sample_password_host();
-        host.id = "host-legacy".into();
+        host.id = "33333333-3333-3333-3333-333333333333".into();
         host.name = "legacy-password-host".into();
         host.auth.encrypted_password = None;
         host.auth.credential_id = Some("legacy-credential".into());
@@ -316,6 +347,26 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_version_types_instead_of_migrating_them() {
+        for (name, version) in [
+            ("string", r#""2""#),
+            ("null", "null"),
+            ("zero", "0"),
+            ("negative", "-1"),
+            ("fraction", "1.5"),
+        ] {
+            let path = scratch_path(&format!("version-{name}.json"));
+            fs::write(
+                &path,
+                format!(r#"{{"version":{version},"settings":{{}},"hosts":[],"tunnels":[]}}"#),
+            )
+            .unwrap();
+            assert!(matches!(load(&path), Err(ConfigError::Validation(_))));
+            let _ = fs::remove_file(&path);
+        }
+    }
+
+    #[test]
     fn round_trips_through_lock_guarded_write() {
         let path = scratch_path("locked.json");
         {
@@ -336,7 +387,7 @@ mod tests {
     /// 生成一个指定名称的主机，用于并发写入测试。
     fn host_named(name: &str) -> Host {
         Host {
-            id: format!("{name}-id"),
+            id: uuid::Uuid::new_v4().to_string(),
             name: name.into(),
             ..sample_password_host()
         }

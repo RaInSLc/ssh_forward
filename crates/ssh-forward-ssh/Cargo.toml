@@ -8,6 +8,9 @@ license.workspace = true
 ssh-forward-config = { path = "../ssh-forward-config" }
 thiserror.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # Win32_Security 门控 CreateJobObjectW（作业对象创建时的 SECURITY_ATTRIBUTES 参数），
 # Win32_System_Threading 门控 JOBOBJECT_EXTENDED_LIMIT_INFORMATION（限制信息结构体）。
@@ -19,4 +22,3 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
-
