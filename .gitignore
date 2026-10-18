@@ -19,6 +19,7 @@ apps/desktop/node_modules/
 apps/desktop/dist/
 
 # Local AI workspace records and helper code
+/报告/
 报告/ai_codes/
 报告/ai_docs/
 .workbuddy-ai/
