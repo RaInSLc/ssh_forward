@@ -67,9 +67,9 @@ function Route({ model, compact = false }: { model: TunnelPresentation; compact?
     </span></div>;
   }
   return <div className="tunnel-route"><div className="route-desc">
-    <span>{model.sourceLabel}：</span><strong>{model.sourceAddress}</strong>
-    <span className="route-arrow">→</span><span>{model.targetLabel}：</span>
-    <strong>{model.targetAddress}</strong>
+    <span className="route-endpoint"><span>{model.sourceLabel}：</span><strong>{model.sourceAddress}</strong></span>
+    <span className="route-arrow" aria-hidden="true">→</span>
+    <span className="route-endpoint"><span>{model.targetLabel}：</span><strong>{model.targetAddress}</strong></span>
   </div></div>;
 }
 

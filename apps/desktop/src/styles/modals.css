@@ -215,6 +215,52 @@
   justify-content: space-between;
   gap: 10px;
   margin-top: 4px;
+  flex-wrap: wrap;
+}
+.form-actions > button {
+  min-height: 36px;
+  padding: 8px 13px;
+  border: 1px solid #cfdae9;
+  border-radius: 8px;
+  color: #51627e;
+  background: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.form-actions > button:hover:not(:disabled) {
+  border-color: #9bb9e9;
+  color: #245eb8;
+  background: #f4f8ff;
+}
+.form-actions > button.primary,
+.form-actions > button.danger {
+  border-color: transparent;
+  color: #fff;
+}
+.form-actions > button.primary:hover:not(:disabled) {
+  color: #fff;
+  background: #2563eb;
+}
+.form-actions > button.danger:hover:not(:disabled) {
+  color: #fff;
+  background: #be123c;
+}
+:root[data-theme="dark"] .form-actions > button:not(.primary):not(.danger) {
+  border-color: #40516b;
+  color: #b7c7e8;
+  background: #172235;
+}
+:root[data-theme="dark"] .form-actions > button:hover:not(:disabled):not(.primary):not(.danger) {
+  border-color: #6b9be8;
+  color: #dbeafe;
+  background: #213653;
+}
+@media (max-width: 560px) {
+  .form-actions > button {
+    flex: 1 1 auto;
+  }
 }
 
 .update-box {

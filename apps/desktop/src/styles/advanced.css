@@ -132,22 +132,24 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  row-gap: 5px;
 }
 :root[data-theme="dark"] .route-desc {
   color: #9cb1d1;
 }
-/* 换行必须落在箭头处：标签与地址组成不可拆分的整体，
-   避免「远端目标：」和地址分处两行的割裂排版（见截图问题）。 */
-.route-desc > span {
+/* 标签和地址作为一个整体换行，箭头只在两端之间出现。 */
+.route-endpoint {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
 }
 .route-desc > span.route-arrow {
   display: inline;
+  flex: 0 0 auto;
 }
-.route-desc strong {
+.route-endpoint strong {
   min-width: 0;
   overflow-wrap: anywhere;
   font-family: ui-monospace, Consolas, monospace;
