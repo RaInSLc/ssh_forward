@@ -55,6 +55,14 @@ http://127.0.0.1:12395
 
 ## 本地构建
 
+启动桌面开发模式：
+
+```powershell
+npm --prefix apps\desktop run dev
+```
+
+开发包装器会为每次启动随机分配本机端口，先启动 Vite，再让 Tauri 连接到实际端口；不会固定占用 `1420`。
+
 前端静态构建：
 
 ```powershell
@@ -77,6 +85,14 @@ npm --prefix apps\desktop run build:app
 ```
 
 `build:app` 使用 `--no-sign` 生成本地未签名 EXE/安装包，不需要发布签名私钥；正式签名发布由 GitHub Actions 使用仓库 Secret 完成。
+
+发布前必须先在本地执行完整闸门：
+
+```powershell
+node scripts\preflight-release.mjs v0.1.28
+```
+
+该命令会完成版本、Schema、IPC、代码规模、Rust 格式/测试/Clippy、前端检查/测试/构建以及本地未签名 Tauri bundle 构建；全部通过后才允许创建 Release Tag。闸门使用项目内 `target\preflight-release` 独立构建目录，不会覆盖或锁定正在运行的正式 EXE。
 
 ## 服务器认证与安全
 

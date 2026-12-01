@@ -1,11 +1,12 @@
 {
   "name": "ssh-forward-desktop",
   "private": true,
-  "version": "0.1.27",
+  "version": "0.1.28",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 1420",
+    "dev": "node ../../scripts/tauri-dev.mjs",
+    "dev:vite": "node ../../scripts/tauri-dev.mjs --vite-only",
     "build": "tsc --noEmit && vite build",
     "build:app": "tauri build --no-sign",
     "check": "tsc --noEmit",

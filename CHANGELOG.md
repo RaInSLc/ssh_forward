@@ -10,6 +10,17 @@ All notable changes to this project will be documented in this file.
 - **CI 发布矩阵修复**：将已停止支持的 `macos-14` ARM64 runner 标签更新为当前可用的 `macos-15`，恢复 Apple Silicon CI 与 Release 打包任务。
 - **本地 Tauri 构建修复**：声明 `apps/desktop/dist` 的 Cargo 重建触发条件，并增加 `build:app` 完整桌面打包入口，避免纯 Cargo 编译复用旧前端资源后回退到 localhost 开发地址。
 - **本地签名体验**：`build:app` 默认使用 `tauri build --no-sign`，本地无需发布私钥即可完成未签名桌面安装包构建。
+- **本地开发端口**：开发包装器每次随机选择本机端口并将实际地址传给 Tauri，移除固定 `1420` 端口占用。
+- **发布前本地闸门**：增加 `scripts/preflight-release.mjs`，要求本地完整验证和未签名 bundle 构建通过后再创建 Release Tag。
+
+## [0.1.28] - 2026-12-01
+
+### Fixed
+- **随机开发端口**：Vite/Tauri 开发模式不再固定占用 `1420`，每次启动先由操作系统分配非零随机端口，再动态注入 Tauri。
+- **发布前置验证**：增加统一本地发布闸门，未完成完整测试和本地可运行 bundle 构建时不得创建发布 Tag。
+
+### Changed
+- **开发启动入口**：`npm --prefix apps\desktop run dev` 现在使用动态端口包装器；`dev:vite` 保留纯 Vite 随机端口启动方式。
 
 ## [0.1.27] - 2026-12-01
 
