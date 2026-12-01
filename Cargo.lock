@@ -3561,7 +3561,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-forward"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "anyhow",
  "clap",
@@ -3574,7 +3574,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-forward-config"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "serde",
  "serde_json",
@@ -3584,7 +3584,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-forward-core"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "ssh-forward-config",
  "ssh-forward-ssh",
@@ -3594,7 +3594,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-forward-desktop"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-forward-ssh"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "libc",
  "ssh-forward-config",

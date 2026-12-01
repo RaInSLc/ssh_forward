@@ -8,6 +8,17 @@ All notable changes to this project will be documented in this file.
 - **许可证调整**：项目采用 PolyForm Noncommercial License 1.0.0，允许非商业使用并禁止商业使用；同步 Rust workspace、桌面端 package、README 和根目录 `LICENSE`。
 - **仓库开源设置**：GitHub 仓库可见性调整为公开；完整 Git 历史仍需遵守许可证和现有敏感信息管理约束。
 - **CI 发布矩阵修复**：将已停止支持的 `macos-14` ARM64 runner 标签更新为当前可用的 `macos-15`，恢复 Apple Silicon CI 与 Release 打包任务。
+- **本地 Tauri 构建修复**：声明 `apps/desktop/dist` 的 Cargo 重建触发条件，并增加 `build:app` 完整桌面打包入口，避免纯 Cargo 编译复用旧前端资源后回退到 localhost 开发地址。
+- **本地签名体验**：`build:app` 默认使用 `tauri build --no-sign`，本地无需发布私钥即可完成未签名桌面安装包构建。
+
+## [0.1.27] - 2026-12-01
+
+### Fixed
+- **本地 Tauri 构建资源刷新**：Cargo build script 显式监听 `apps/desktop/dist`，前端重新构建后不会继续复用旧的 Tauri 内嵌资源，避免生成的 EXE 错误访问 `http://localhost:1420`。
+
+### Changed
+- **本地桌面构建入口**：增加 `npm --prefix apps\desktop run build:app`，使用未签名模式生成本地 EXE、MSI 和 NSIS 安装包；正式发布仍由 CI 负责签名。
+- **CI Action 依赖更新**：升级 checkout、setup-node、cache、artifact 和 GitHub Release Actions 到当前主版本，减少 Node.js 20 弃用警告并提升发布流水线维护性。
 
 ## [0.1.26] - 2026-11-04
 

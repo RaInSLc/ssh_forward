@@ -53,6 +53,31 @@ http://127.0.0.1:12395
 - 远程绑定地址与端口是服务器监听位置，例如 `0.0.0.0:8080`。
 - 非回环远程绑定通常需要服务器启用 `GatewayPorts`。
 
+## 本地构建
+
+前端静态构建：
+
+```powershell
+npm --prefix apps\desktop run build
+```
+
+生成可运行的本地 EXE：
+
+```powershell
+npm --prefix apps\desktop run build
+cargo build --release -p ssh-forward-desktop
+```
+
+产物位于 `target\release\ssh-forward-desktop.exe`。Tauri build script 会在 `apps/desktop/dist` 变化后重新生成内嵌前端资源，避免 EXE 启动时错误回退到 `http://localhost:1420`。
+
+生成完整 MSI、NSIS 安装包和其他桌面 bundle：
+
+```powershell
+npm --prefix apps\desktop run build:app
+```
+
+`build:app` 使用 `--no-sign` 生成本地未签名 EXE/安装包，不需要发布签名私钥；正式签名发布由 GitHub Actions 使用仓库 Secret 完成。
+
 ## 服务器认证与安全
 
 支持以下认证方式：
