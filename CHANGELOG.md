@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 - **许可证调整**：项目采用 PolyForm Noncommercial License 1.0.0，允许非商业使用并禁止商业使用；同步 Rust workspace、桌面端 package、README 和根目录 `LICENSE`。
 - **仓库开源设置**：GitHub 仓库可见性调整为公开；完整 Git 历史仍需遵守许可证和现有敏感信息管理约束。
+- **CI 发布矩阵修复**：将已停止支持的 `macos-14` ARM64 runner 标签更新为当前可用的 `macos-15`，恢复 Apple Silicon CI 与 Release 打包任务。
 
 ## [0.1.26] - 2026-11-04
 
