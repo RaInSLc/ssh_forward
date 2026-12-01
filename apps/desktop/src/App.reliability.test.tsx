@@ -33,6 +33,21 @@ beforeEach(() => {
 });
 
 describe("交互可靠性", () => {
+  it("编辑 IPv6 回环监听时正确显示并保留地址", async () => {
+    const ipv6 = { ...tunnel(), local: { host: "::1", port: 18080 } };
+    invoke.mockImplementation(async (command: string) =>
+      command === "get_snapshot" ? snapshot([ipv6]) : undefined);
+    render(<App />); await waitForHost();
+    const cards = document.querySelector(".tunnels-grid") as HTMLElement;
+    fireEvent.click(within(cards).getByRole("button", { name: "编辑" }));
+    const address = screen.getByLabelText("本地监听地址") as HTMLSelectElement;
+    expect(address.value).toBe("::1");
+    expect(address.selectedOptions[0].textContent).toContain("IPv6");
+    fireEvent.keyDown(screen.getByLabelText("名称 (用于标记区分)"), { key: "Enter" });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("edit_tunnel",
+      expect.objectContaining({ input: expect.objectContaining({ localHost: "::1" }) })));
+  });
+
   it("关闭诊断后旧请求完成不会重新打开，较旧请求也不会覆盖新请求", async () => {
     const closed = deferred<string>(); const first = deferred<string>(); const second = deferred<string>();
     let firstRequest = true;

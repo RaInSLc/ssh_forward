@@ -7,6 +7,7 @@ import { newHost, newSettings, newTunnel, settingsFromSnapshot, storedAdvancedMo
 import type { AuthType, Host, HostForm, SettingsForm, Snapshot, Theme, Tunnel,
   TunnelForm, ViewMode } from "./types";
 import { groupTunnels } from "./tunnelPresentation";
+import { listenAddressesConflict } from "./listenAddresses";
 import { useBatchActions } from "./hooks/useBatchActions";
 import { Sidebar, WorkspaceHeader } from "./components/AppChrome";
 import { BatchToolbar } from "./components/BatchToolbar";
@@ -16,47 +17,14 @@ import { TunnelFormModal } from "./components/forms/TunnelFormModal";
 import { SettingsFormModal } from "./components/forms/SettingsFormModal";
 import { KeyLoginWizardModal } from "./components/forms/KeyLoginWizardModal";
 import { AboutModal, DiagnosticsModal } from "./components/InfoModals";
-import { AlertModal, type AlertPayload } from "./components/AlertModal";
-import type { Status } from "./types";
+import { AlertModal } from "./components/AlertModal";
+import { collectAlerts, mergeAlerts, type AlertPayload } from "./tunnelAlerts";
 
 const fetchAvailablePort = (host?: string) =>
   invoke<number>("get_available_port", { host: host || "127.0.0.1" });
 
 const validInteger = (value: number, min: number) =>
   Number.isInteger(value) && value >= min && value <= 65535;
-const listenAddressesConflict = (left: string, right: string) => {
-  const first = left.trim().toLowerCase(); const second = right.trim().toLowerCase();
-  if (first === second) return true;
-  const loopback = (host: string) => ["localhost", "127.0.0.1", "::1"].includes(host);
-  return loopback(first) && loopback(second)
-    || first === "0.0.0.0" && ["localhost", "127.0.0.1"].includes(second)
-    || second === "0.0.0.0" && ["localhost", "127.0.0.1"].includes(first);
-};
-
-const ALERT_STATES = new Set(["reconnecting", "paused"]);
-// 一次故障过程只按类别和阶段提示；重试中的倒计时、错误原文变化不会反复弹窗。
-// starting 是重试过程的中间态，不能把它当作连接恢复。
-const collectAlerts = (statuses: Record<string, Status>, known: Map<string, Set<string>>): AlertPayload[] => {
-  const alerts: AlertPayload[] = [];
-  for (const tunnel of known.keys()) {
-    if (!(tunnel in statuses)) known.delete(tunnel);
-  }
-  for (const [tunnel, status] of Object.entries(statuses)) {
-    if (status.state === "running" || status.state === "stopped" || status.state === "error") {
-      known.delete(tunnel);
-      continue;
-    }
-    if (!status.alertKind || !ALERT_STATES.has(status.state) || !status.message) continue;
-    const key = `${status.alertKind}:${status.state}`;
-    const seen = known.get(tunnel) ?? new Set<string>();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    known.set(tunnel, seen);
-    alerts.push({ tunnel, kind: status.alertKind, message: status.message,
-      paused: status.state === "paused" });
-  }
-  return alerts;
-};
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -88,7 +56,7 @@ export default function App() {
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
   const [updateDownloaded, setUpdateDownloaded] = useState(false);
   const [updateMessage, setUpdateMessage] = useState("");
-  const [alertQueue, setAlertQueue] = useState<AlertPayload[]>([]);
+  const [alerts, setAlerts] = useState<AlertPayload[]>([]);
   const shownAlerts = useRef<Map<string, Set<string>>>(new Map());
   const settingsDirty = useRef(false);
   const snapshotRequestId = useRef(0);
@@ -121,7 +89,7 @@ export default function App() {
         if (requestId !== snapshotRequestId.current || snapshotQueued.current) return;
         setSnapshot(res);
         const fresh = collectAlerts(res.statuses ?? {}, shownAlerts.current);
-        if (fresh.length) setAlertQueue((queue) => [...queue, ...fresh]);
+        setAlerts((current) => mergeAlerts(current, fresh, res.statuses ?? {}));
         if (snapshotNoticeActive.current) { setNotice("配置已同步"); snapshotNoticeActive.current = false; }
         if (res.config?.settings && !settingsDirty.current) setSettingsForm(settingsFromSnapshot(res.config.settings));
       } catch (error) {
@@ -224,9 +192,6 @@ export default function App() {
     const taken = new Set(tunnels.map((item) => item.name));
     let name = `${tunnel.name}-副本`;
     for (let index = 2; taken.has(name); index += 1) name = `${tunnel.name}-副本${index}`;
-    if ((tunnel.type !== "local" || tunnel.gateway_ports || tunnel.custom_options?.length) && !advancedMode) {
-      setAdvancedMode(true); localStorage.setItem("ssh-forward-advanced-mode", "true");
-    }
     const host = hosts.find((item) => item.id === tunnel.host_id);
     setTunnelEditing(null); setShowAdvancedTunnel(Boolean(tunnel.gateway_ports || tunnel.custom_options?.length));
     setTunnelForm({ name, hostName: host?.name ?? "", kind: tunnel.type, localHost: tunnel.local.host,
@@ -263,8 +228,7 @@ export default function App() {
 
   const saveTunnel = async (event: FormEvent) => {
     event.preventDefault(); setFormError("");
-    const original = tunnelEditing ? tunnels.find((item) => item.name === tunnelEditing) : undefined;
-    const kind = advancedMode || original ? tunnelForm.kind : "local";
+    const kind = tunnelForm.kind;
     const dynamic = kind === "dynamic";
     if (!validInteger(Number(tunnelForm.localPort), 1)
       || (!dynamic && !validInteger(Number(tunnelForm.remotePort), 1))) {
@@ -277,8 +241,8 @@ export default function App() {
     const input = { name: tunnelForm.name, hostName: tunnelForm.hostName, kind,
       localHost: tunnelForm.localHost, localPort: Number(tunnelForm.localPort),
       remoteHost: dynamic ? null : tunnelForm.remoteHost, remotePort: dynamic ? null : Number(tunnelForm.remotePort),
-      gatewayPorts: advancedMode ? tunnelForm.gatewayPorts : original?.gateway_ports ?? false,
-      customOptions: advancedMode ? options.length ? options : null : original?.custom_options?.length ? original.custom_options : null,
+      gatewayPorts: tunnelForm.gatewayPorts,
+      customOptions: options.length ? options : null,
       autoStart: tunnelForm.autoStart, autoReconnect: tunnelForm.autoReconnect,
       autoOpenBrowser: dynamic ? false : tunnelForm.autoOpenBrowser, enabled: tunnelForm.enabled };
     const error = await action(tunnelEditing ? "edit_tunnel" : "create_tunnel",
@@ -315,7 +279,8 @@ export default function App() {
       serverAliveCountMax: Number(settingsForm.serverAliveCountMax), tcpKeepAlive: settingsForm.tcpKeepAlive,
       compression: settingsForm.compression };
     const error = await action("save_settings", { input });
-    if (error) setFormError(`保存设置失败：${error}`); else setPanel(null);
+    if (error) setFormError(`保存设置失败：${error}`);
+    else { settingsDirty.current = false; setPanel(null); }
   };
 
   const validateConfigPath = async () => {
@@ -331,7 +296,7 @@ export default function App() {
       const next = await invoke<Snapshot>("set_config_path", { path: configPath });
       if (requestId !== configRequestId.current) return;
       snapshotQueued.current = false; setSnapshot(next); setConfigPath(next.path);
-      shownAlerts.current.clear(); setAlertQueue([]);
+      shownAlerts.current.clear(); setAlerts([]);
       setSettingsForm(settingsFromSnapshot(next.config.settings)); settingsDirty.current = false;
       batch.reset(); setFormError(""); setConfigMessage("配置已切换并设为下次启动默认路径");
       setNotice("配置已同步");
@@ -393,6 +358,7 @@ export default function App() {
       toggleView={() => { const next = viewMode === "grid" ? "table" : "grid"; setViewMode(next); localStorage.setItem("ssh-forward-view-mode", next); }}
       toggleGroup={() => { const next = !groupByHost; setGroupByHost(next); localStorage.setItem("ssh-forward-group-by-host", String(next)); }}
       toggleTheme={() => setTheme(theme === "light" ? "dark" : "light")} openTunnel={() => void openTunnel()} />
+      <p className="operation-notice" role="log" aria-live="polite">{notice}</p>
       <BatchToolbar tunnels={tunnels} groups={hostGroups} selectedIds={batch.selectedIds} setSelectedIds={batch.setSelectedIds}
         busy={batch.busy} cancelRequested={batch.cancelRequested} progress={batch.progress} retry={batch.retry}
         result={batch.result} run={batch.run} requestCancel={batch.requestCancel} />
@@ -408,7 +374,8 @@ export default function App() {
       configureKey={hostEditing && platform === "windows" ? () => { const host = hosts.find((item) => item.name === hostEditing);
         if (host) { setPanel(null); setKeyWizardHost(host); } } : undefined} />}
     {panel === "tunnel" && <TunnelFormModal editing={tunnelEditing} form={tunnelForm} setForm={setTunnelForm} hosts={hosts}
-      advancedMode={advancedMode} showAdvanced={showAdvancedTunnel} setShowAdvanced={setShowAdvancedTunnel} conflict={conflict}
+      advancedMode={advancedMode || tunnelForm.kind !== "local" || tunnelForm.gatewayPorts || !!tunnelForm.customOptionsText}
+      showAdvanced={showAdvancedTunnel} setShowAdvanced={setShowAdvancedTunnel} conflict={conflict}
       error={formError} close={closePanel} save={saveTunnel} remove={removeTunnel}
       randomPort={async () => {
         const requestId = ++portRequestId.current; const host = tunnelForm.localHost;
@@ -427,10 +394,9 @@ export default function App() {
       copy={() => void copy(diagnostics.text, `diag-${diagnostics.tunnel}`)} />}
     {aboutOpen && <AboutModal version={appVersion} update={updateAvailable} checking={checkingUpdate} progress={updateProgress}
       downloaded={updateDownloaded} message={updateMessage} close={() => setAboutOpen(false)} checkUpdate={checkForUpdates} install={installUpdate} />}
-    {alertQueue.length > 0 && <AlertModal alert={alertQueue[0]}
-      close={() => setAlertQueue((queue) => queue.slice(1))}
-      diagnostics={() => { const tunnel = alertQueue[0].tunnel;
-        setAlertQueue((queue) => queue.slice(1)); showDiagnostics(tunnel); }} />}
+    {alerts.length > 0 && <AlertModal alerts={alerts} statuses={statuses}
+      close={() => setAlerts([])}
+      diagnostics={(tunnel) => { setAlerts([]); void showDiagnostics(tunnel); }} />}
     {keyWizardHost && <KeyLoginWizardModal host={keyWizardHost} close={() => setKeyWizardHost(null)}
       completed={async () => { await loadData(); setNotice("密钥登录配置完成"); }} />}
   </main>;

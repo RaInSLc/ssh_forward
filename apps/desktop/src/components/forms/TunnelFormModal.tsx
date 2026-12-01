@@ -16,7 +16,14 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
     className={`mode-btn ${form.kind === kind ? "active" : ""}`} onClick={() => patch({ kind })}>
     <strong>{title}</strong><small>{detail}</small></button>;
   return <Modal title={editing ? "编辑 Tunnel" : "新建 Tunnel"} close={close}>
-    <form onSubmit={save}>
+    <form onSubmit={save} onKeyDown={(event) => {
+      if (event.key !== "Enter" || !(event.target instanceof HTMLInputElement)) return;
+      if (event.target.type === "checkbox" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      if (!event.repeat && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        event.currentTarget.requestSubmit();
+      }
+    }}>
       {advancedMode && <><label>转发模式</label><div className="mode-selector">
         {mode("local", "本地端口转发 (-L)", "将远端内网端口映射到本机")}
         {mode("dynamic", "SOCKS5 代理 (-D)", "开放全功能动态代理网关")}
@@ -32,12 +39,13 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
         set={(localHost) => patch({ localHost })} /> : <label>本地监听地址<select
           value={form.localHost} onChange={(event) => patch({ localHost: event.target.value })}>
           <option value="127.0.0.1">127.0.0.1 (仅本机回环访问)</option>
+          <option value="::1">::1 (IPv6 本机回环访问)</option>
           <option value="0.0.0.0">0.0.0.0 (所有本地接口)</option><option value="localhost">localhost</option>
         </select></label>}<div className="field-with-button"><Field
          label={dynamic ? "本地 SOCKS5 监听端口" : remote ? "本地目标端口" : "本地监听端口"}
          type="number" min={1} max={65535} step={1} value={form.localPort}
          set={(localPort) => patch({ localPort: Number(localPort) })} />
-        {!remote && <button type="button" className="inline-random-btn" title="随机分配一个空闲端口"
+        {!remote && <button type="button" className="inline-random-btn" title="随机分配一个空闲端口（仅填写，不保存）"
           onClick={() => void randomPort()}>随机</button>}</div></div>
       {conflict && !remote && <small className="field-hint field-hint-warn">
         本地端口 {form.localHost}:{form.localPort} 已被转发「{conflict.name}」占用，两者无法同时启动，请改用其它端口。
@@ -74,9 +82,12 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
         </div>}
       </div>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="form-actions">{editing && <button type="button" className="danger"
+      <div className="form-actions tunnel-form-footer">{editing && <button type="button" className="danger"
         onClick={() => void remove(editing)}>删除 Tunnel</button>}
-        <button className="primary submit" style={{ marginLeft: editing ? "0" : "auto" }}>保存 Tunnel</button>
+        <div className="tunnel-form-decisions">
+          <button type="button" className="outline" onClick={close}>取消</button>
+          <button type="submit" className="primary">确认</button>
+        </div>
       </div>
     </form>
   </Modal>;

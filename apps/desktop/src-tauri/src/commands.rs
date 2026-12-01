@@ -17,43 +17,68 @@ use crate::{
 };
 
 #[tauri::command]
-pub(crate) fn check_ssh_key_tools() -> Result<crate::key_provisioning::ToolStatus, String> {
-    crate::key_provisioning::check_tools()
+pub(crate) async fn check_ssh_key_tools() -> Result<crate::key_provisioning::ToolStatus, String> {
+    tauri::async_runtime::spawn_blocking(crate::key_provisioning::check_tools)
+        .await
+        .map_err(|error| format!("密钥工具探测后台任务失败：{error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn prepare_ssh_key(
+pub(crate) async fn prepare_ssh_key(
     input: crate::key_provisioning::PrepareKeyInput,
 ) -> Result<crate::key_provisioning::KeyInfo, String> {
-    crate::key_provisioning::prepare_key(input)
+    tauri::async_runtime::spawn_blocking(move || crate::key_provisioning::prepare_key(input))
+        .await
+        .map_err(|error| format!("密钥准备后台任务失败：{error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn deploy_host_public_key(
+pub(crate) async fn deploy_host_public_key(
     host_id: String,
     private_key_path: String,
     state: State<'_, AppState>,
 ) -> Result<crate::key_provisioning::DeployResult, String> {
-    crate::key_provisioning::deploy_key(&state, &host_id, &private_key_path)
+    let state = state.inner().clone();
+    // SSH 部署会等待远端进程，不能占用处理窗口事件的线程。
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::key_provisioning::deploy_key(&state, &host_id, &private_key_path)
+    })
+    .await
+    .map_err(|error| format!("公钥部署后台任务失败：{error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn verify_host_private_key(
+pub(crate) async fn verify_host_private_key(
     host_id: String,
     private_key_path: String,
     state: State<'_, AppState>,
 ) -> Result<crate::key_provisioning::KeyInfo, String> {
-    crate::key_provisioning::verify_key(&state, &host_id, &private_key_path)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::key_provisioning::verify_key(&state, &host_id, &private_key_path)
+    })
+    .await
+    .map_err(|error| format!("私钥验证后台任务失败：{error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn commit_host_private_key(
+pub(crate) async fn commit_host_private_key(
     host_id: String,
     private_key_path: String,
     remove_stored_password: bool,
     state: State<'_, AppState>,
 ) -> Result<crate::key_provisioning::KeyInfo, String> {
-    crate::key_provisioning::commit_key(&state, &host_id, &private_key_path, remove_stored_password)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::key_provisioning::commit_key(
+            &state,
+            &host_id,
+            &private_key_path,
+            remove_stored_password,
+        )
+    })
+    .await
+    .map_err(|error| format!("私钥认证提交后台任务失败：{error}"))?
 }
 
 #[derive(Serialize)]
@@ -112,13 +137,31 @@ pub(crate) fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, Strin
 
 #[tauri::command]
 pub(crate) fn get_available_port(host: Option<String>) -> Result<u16, String> {
-    let listener =
-        std::net::TcpListener::bind(format!("{}:0", host.unwrap_or_else(|| "127.0.0.1".into())))
-            .map_err(|error| format!("无法分配空闲端口: {error}"))?;
+    let host = normalize_bind_host(host)?;
+    let listener = std::net::TcpListener::bind((host.as_str(), 0))
+        .map_err(|error| format!("无法分配空闲端口: {error}"))?;
     listener
         .local_addr()
         .map(|address| address.port())
         .map_err(|error| format!("无法获取端口号: {error}"))
+}
+
+fn normalize_bind_host(host: Option<String>) -> Result<String, String> {
+    let host = host.unwrap_or_else(|| "127.0.0.1".into());
+    let host = host.trim();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host)
+        .to_ascii_lowercase();
+    if matches!(
+        host.as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "::"
+    ) {
+        Ok(host)
+    } else {
+        Err("端口探测仅支持本机绑定地址".into())
+    }
 }
 
 #[tauri::command]
@@ -413,3 +456,7 @@ fn stop_by_id(state: &AppState, id: &str) -> Result<(), String> {
     }
     result
 }
+
+#[cfg(test)]
+#[path = "commands_tests.rs"]
+mod tests;

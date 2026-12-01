@@ -137,11 +137,8 @@ pub(crate) fn platform_name() -> &'static str {
 }
 
 pub(crate) fn prefetch_host_key(host: &Host, known_hosts: &Path) -> Result<(), String> {
-    let lookup_name = if host.port == 22 {
-        host.hostname.clone()
-    } else {
-        format!("[{}]:{}", host.hostname, host.port)
-    };
+    let hostname = normalized_hostname(&host.hostname);
+    let lookup_name = host_key_lookup_name(&hostname, host.port);
     let mut lookup = Command::new("ssh-keygen");
     lookup
         .args(["-F", &lookup_name, "-f"])
@@ -155,7 +152,7 @@ pub(crate) fn prefetch_host_key(host: &Host, known_hosts: &Path) -> Result<(), S
     }
 
     let mut scan = Command::new("ssh-keyscan");
-    scan.args(["-T", "5", "-p", &host.port.to_string(), &host.hostname])
+    scan.args(["-T", "5", "-p", &host.port.to_string(), &hostname])
         .stdin(Stdio::null());
     #[cfg(windows)]
     scan.creation_flags(0x0800_0000);
@@ -182,14 +179,34 @@ pub(crate) fn prefetch_host_key(host: &Host, known_hosts: &Path) -> Result<(), S
     Ok(())
 }
 
-fn local_browser_url(tunnel: &Tunnel) -> Result<String, String> {
-    if tunnel.local.host != "127.0.0.1" && tunnel.local.host != "localhost" {
-        return Err("仅支持用浏览器打开本地绑定地址".into());
+fn normalized_hostname(hostname: &str) -> String {
+    let hostname = hostname.trim();
+    hostname
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(hostname)
+        .to_owned()
+}
+
+fn host_key_lookup_name(hostname: &str, port: u16) -> String {
+    let hostname = normalized_hostname(hostname);
+    if port == 22 {
+        hostname
+    } else if hostname.contains(':') {
+        format!("[{hostname}]:{port}")
+    } else {
+        format!("{hostname}:{port}")
     }
-    Ok(format!(
-        "http://{}:{}",
-        tunnel.local.host, tunnel.local.port
-    ))
+}
+
+fn local_browser_url(tunnel: &Tunnel) -> Result<String, String> {
+    let host = match normalized_hostname(&tunnel.local.host).as_str() {
+        "127.0.0.1" => "127.0.0.1",
+        "localhost" => "localhost",
+        "::1" => "[::1]",
+        _ => return Err("仅支持用浏览器打开本地绑定地址".into()),
+    };
+    Ok(format!("http://{}:{}", host, tunnel.local.port))
 }
 
 fn ensure_openable_url(url: &str) -> Result<(), String> {
@@ -318,7 +335,7 @@ pub(crate) fn unprotect_password(_value: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_openable_url, local_browser_url};
+    use super::{ensure_openable_url, host_key_lookup_name, local_browser_url};
     use ssh_forward_config::{Endpoint, Tunnel, TunnelType};
 
     fn tunnel(host: &str) -> Tunnel {
@@ -352,6 +369,22 @@ mod tests {
         assert!(local_browser_url(&tunnel("0.0.0.0")).is_err());
     }
 
+    #[test]
+    fn browser_url_formats_ipv6_loopback() {
+        assert_eq!(
+            local_browser_url(&tunnel("::1")).unwrap(),
+            "http://[::1]:8080"
+        );
+        assert_eq!(
+            local_browser_url(&tunnel("localhost")).unwrap(),
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            local_browser_url(&tunnel("[::1]")).unwrap(),
+            "http://[::1]:8080"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn dpapi_round_trip() {
@@ -360,6 +393,18 @@ mod tests {
         assert_eq!(
             super::unprotect_password(&encrypted).unwrap(),
             "test-password-123"
+        );
+    }
+
+    #[test]
+    fn host_key_lookup_formats_ipv6_without_double_brackets() {
+        assert_eq!(
+            host_key_lookup_name("2001:db8::10", 2200),
+            "[2001:db8::10]:2200"
+        );
+        assert_eq!(
+            host_key_lookup_name("[2001:db8::10]", 2200),
+            "[2001:db8::10]:2200"
         );
     }
 }

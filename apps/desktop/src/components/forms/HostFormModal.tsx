@@ -52,9 +52,9 @@ export function HostFormModal({ editing, form, setForm, hosts, advancedMode,
             {hosts.filter((host) => !editing || host.name !== editing).map((host) => <option key={host.id} value={host.id}>
               {host.name} ({host.username}@{host.hostname}:{host.port})</option>)}
           </select></label><small className="field-hint">自动追加 <code>-J jump_host</code> 通过堡垒机建立多跳安全隧道</small>
-          <Field label="前置代理命令 (ProxyCommand，可选)" value={form.proxyCommand}
+          <Field label="前置代理命令 (ProxyCommand，可选)" required={false} value={form.proxyCommand}
             set={(proxyCommand) => patch({ proxyCommand })} />
-          <Field label="SSH 证书文件路径 (CertificateFile，可选)" value={form.certificateFile}
+          <Field label="SSH 证书文件路径 (CertificateFile，可选)" required={false} value={form.certificateFile}
             set={(certificateFile) => patch({ certificateFile })} />
           <div className="pair-checks"><label className="check"><input type="checkbox" checked={form.identitiesOnly}
             onChange={(event) => patch({ identitiesOnly: event.target.checked })} />

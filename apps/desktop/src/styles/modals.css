@@ -243,6 +243,12 @@
   color: #fff;
   background: #2563eb;
 }
+.form-actions > button.primary {
+  background: #3577de;
+}
+.form-actions > button.danger {
+  background: #d93856;
+}
 .form-actions > button.danger:hover:not(:disabled) {
   color: #fff;
   background: #be123c;
@@ -422,4 +428,34 @@
   border-color: #40516b;
   background: #172336;
   color: #9bb0d3;
+}
+.alert-list {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.alert-list li {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #d7e0ec;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.alert-list summary {
+  padding: 6px 0;
+  color: #3577de;
+  font-size: 12px;
+  cursor: pointer;
+}
+.alert-list .form-actions {
+  margin-top: 8px;
+}
+:root[data-theme="dark"] .alert-list li {
+  border-color: #40516b;
+}
+:root[data-theme="dark"] .alert-list summary {
+  color: #7fb0ff;
 }

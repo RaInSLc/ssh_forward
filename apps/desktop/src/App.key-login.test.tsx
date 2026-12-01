@@ -26,6 +26,34 @@ async function openWizard() {
 }
 
 describe("SSH 密钥登录向导", () => {
+  it("可选高级字段为空时不会阻止保存服务器", async () => {
+    localStorage.setItem("ssh-forward-advanced-mode", "true");
+    invoke.mockImplementation(async (command: string) => command === "get_snapshot" ? snapshot() : undefined);
+    render(<App />);
+    const list = document.querySelector(".host-list") as HTMLElement;
+    fireEvent.click(await within(list).findByRole("button", { name: /server/ }));
+    fireEvent.click(screen.getByRole("button", { name: /高级设置（/ }));
+    expect((screen.getByLabelText(/ProxyCommand，可选/) as HTMLInputElement).required).toBe(false);
+    expect((screen.getByLabelText(/CertificateFile，可选/) as HTMLInputElement).required).toBe(false);
+    expect(screen.getByRole("button", { name: "保存服务器" }).closest("form")!.checkValidity()).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "保存服务器" }));
+    await waitFor(() => expect(invoke.mock.calls.some(([command]) => command === "edit_host")).toBe(true));
+  });
+
+  it("忙碌时关闭显示原因且不丢弃请求，完成后可继续并正常关闭", async () => {
+    let finish!: (value: unknown) => void;
+    invoke.mockImplementation((command: string) => command === "get_snapshot"
+      ? Promise.resolve(snapshot()) : new Promise((resolve) => { finish = resolve; }));
+    const dialog = await openWizard();
+    fireEvent.click(within(dialog).getByRole("button", { name: "检查并继续" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(within(dialog).getByText("操作正在进行，请等待完成后关闭。")).toBeTruthy();
+    finish({ sshVersion: "OpenSSH", keygenAvailable: true });
+    await within(dialog).findByText("第 2 步：选择或生成密钥");
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("完成检查、生成、部署、验证，并在明确删除密码后切换认证", async () => {
     invoke.mockImplementation(async (command: string) => {
       if (command === "get_snapshot") return snapshot();

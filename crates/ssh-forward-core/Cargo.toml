@@ -2,7 +2,7 @@
 name = "ssh-forward-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 ssh-forward-config = { path = "../ssh-forward-config" }

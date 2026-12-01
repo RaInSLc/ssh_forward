@@ -1,7 +1,19 @@
-use std::{io, os::windows::io::AsRawHandle, sync::OnceLock};
+use std::{
+    io,
+    os::windows::{io::AsRawHandle, process::CommandExt},
+    sync::OnceLock,
+};
 
+use windows_sys::Win32::System::{
+    Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    },
+    Threading::{
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+    },
+};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE},
+    Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
     System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -78,4 +90,78 @@ pub(crate) fn assign_to_job(child: &std::process::Child) -> io::Result<()> {
         return Err(JobError::last("AssignProcessToJobObject").into_io());
     }
     Ok(())
+}
+
+/// Owns one process tree. Closing the guard terminates its assigned processes.
+/// Use `spawn` to assign the process before its initial thread can execute.
+pub struct ScopedProcessJob {
+    _job: SafeJob,
+}
+
+impl ScopedProcessJob {
+    pub fn spawn(command: &mut std::process::Command) -> io::Result<(std::process::Child, Self)> {
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        let mut child = command.spawn()?;
+        let result = Self::assign(&child).and_then(|job| {
+            resume_initial_thread(child.id())?;
+            Ok(job)
+        });
+        match result {
+            Ok(job) => Ok((child, job)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        }
+    }
+
+    fn assign(child: &std::process::Child) -> io::Result<Self> {
+        let job = create_job().map_err(JobError::into_io)?;
+        // SAFETY: both handles remain valid throughout the assignment call.
+        if unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) } == 0 {
+            return Err(JobError::last("AssignProcessToJobObject").into_io());
+        }
+        Ok(Self { _job: job })
+    }
+}
+
+fn resume_initial_thread(process_id: u32) -> io::Result<()> {
+    // SAFETY: snapshot and thread handles are checked, closed exactly once, and
+    // THREADENTRY32 is initialized with the size required by the ToolHelp API.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let mut entry: THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut found = Thread32First(snapshot, &mut entry);
+        let mut result = Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Suspended initial thread not found",
+        ));
+        while found != 0 {
+            if entry.th32OwnerProcessID == process_id {
+                let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                if thread.is_null() {
+                    result = Err(io::Error::last_os_error());
+                } else {
+                    let previous = ResumeThread(thread);
+                    result = if previous == u32::MAX {
+                        Err(io::Error::last_os_error())
+                    } else if previous != 1 {
+                        Err(io::Error::other("Unexpected initial thread suspend count"))
+                    } else {
+                        Ok(())
+                    };
+                    CloseHandle(thread);
+                }
+                break;
+            }
+            found = Thread32Next(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+        result
+    }
 }

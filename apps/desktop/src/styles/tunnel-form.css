@@ -1,0 +1,44 @@
+.tunnel-form-footer {
+  align-items: center;
+}
+.operation-notice {
+  /* 仅约束垂直 margin：水平方向由 base-shell 的 .workspace 子元素居中规则控制 */
+  margin-block: 12px;
+  color: #5e6e88;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] .operation-notice {
+  color: #b9c5d8;
+}
+.table-actions {
+  flex-wrap: wrap;
+}
+.tunnels-table td,
+.table-error-hint,
+.error-text {
+  overflow-wrap: anywhere;
+}
+.modal .pair > *,
+.field-with-button label {
+  min-width: 0;
+}
+.tunnel-form-decisions {
+  display: flex;
+  gap: 10px;
+  margin-left: auto;
+}
+.tunnel-form-decisions > button {
+  min-height: 36px;
+  min-width: 76px;
+  justify-content: center;
+}
+
+@media (max-width: 560px) {
+  .modal .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .modal .mode-selector {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

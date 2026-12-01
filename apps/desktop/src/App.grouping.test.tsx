@@ -297,7 +297,7 @@ describe("创建副本", () => {
     expect(remotePort.value).toBe("8080");
     expect((screen.getByLabelText("本地目标端口") as HTMLInputElement).value).toBe("3000");
 
-    fireEvent.click(screen.getByRole("button", { name: "保存 Tunnel" }));
+    fireEvent.keyDown(screen.getByLabelText("名称 (用于标记区分)"), { key: "Enter" });
 
     await waitFor(() => {
       expect(invoke.mock.calls.some((entry) => entry[0] === "create_tunnel")).toBe(true);
@@ -322,7 +322,7 @@ describe("创建副本", () => {
     fireEvent.click(within(tunnelCard("web-a")).getByRole("button", { name: "创建副本" }));
     await screen.findByRole("dialog", { name: "新建 Tunnel" });
     fireEvent.change(screen.getByLabelText("本地监听端口"), { target: { value: "18002" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存 Tunnel" }));
+    fireEvent.keyDown(screen.getByLabelText("名称 (用于标记区分)"), { key: "Enter" });
 
     await waitFor(() => {
       expect(invoke.mock.calls.some((entry) => entry[0] === "create_tunnel")).toBe(true);
@@ -342,7 +342,7 @@ describe("创建副本", () => {
     // 副本原样复制端口，因此必然与原条目冲突——必须显式告知，而不是静默放行。
     const warning = screen.getByText(/已被转发「web-a」占用/);
     expect(warning.textContent).toContain("18001");
-    fireEvent.click(screen.getByRole("button", { name: "保存 Tunnel" }));
+    fireEvent.keyDown(screen.getByLabelText("名称 (用于标记区分)"), { key: "Enter" });
     expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("已被转发“web-a”占用"));
     expect(invoke.mock.calls.some((entry) => entry[0] === "create_tunnel")).toBe(false);
   });
@@ -361,7 +361,7 @@ describe("创建副本", () => {
    * custom_options 置 null。而列表并不按类型过滤，反向/动态隧道在基础模式下同样可见，
    * 因此这两条用例守护的是「副本不得被静默降级」。
    */
-  it("基础模式下复制反向隧道会自动打开高级模式，kind 不被降级为 local", async () => {
+  it("基础模式下复制反向隧道展示其参数但不改变全局模式，kind 不被降级", async () => {
     await renderApp(
       [HOST_A],
       [
@@ -379,11 +379,11 @@ describe("创建副本", () => {
     fireEvent.click(within(tunnelCard("expose-web")).getByRole("button", { name: "创建副本" }));
     await screen.findByRole("dialog", { name: "新建 Tunnel" });
 
-    // 高级模式被自动打开并持久化。
-    expect(localStorage.getItem("ssh-forward-advanced-mode")).toBe("true");
-    expect(screen.getByRole("button", { name: /高级模式：已开启/ })).toBeTruthy();
+    // 只在当前表单展示类型参数，不改变全局偏好。
+    expect(localStorage.getItem("ssh-forward-advanced-mode")).toBe(null);
+    expect(screen.getByRole("button", { name: /开启高级设置/ })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "保存 Tunnel" }));
+    fireEvent.keyDown(screen.getByLabelText("名称 (用于标记区分)"), { key: "Enter" });
     await waitFor(() => {
       expect(invoke.mock.calls.some((entry) => entry[0] === "create_tunnel")).toBe(true);
     });
@@ -392,7 +392,7 @@ describe("创建副本", () => {
     expect(payloadOf("create_tunnel").input.remotePort).toBe(8080);
   });
 
-  it("基础模式下复制带 GatewayPorts 的本地隧道同样打开高级模式，字段不被丢弃", async () => {
+  it("基础模式下复制带 GatewayPorts 的本地隧道不改变全局模式，字段不被丢弃", async () => {
     await renderApp(
       [HOST_A],
       [
@@ -408,10 +408,10 @@ describe("创建副本", () => {
     fireEvent.click(within(tunnelCard("shared-web")).getByRole("button", { name: "创建副本" }));
     await screen.findByRole("dialog", { name: "新建 Tunnel" });
 
-    expect(localStorage.getItem("ssh-forward-advanced-mode")).toBe("true");
+    expect(localStorage.getItem("ssh-forward-advanced-mode")).toBe(null);
 
     fireEvent.change(screen.getByLabelText("本地监听端口"), { target: { value: "3001" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存 Tunnel" }));
+    fireEvent.keyDown(screen.getByLabelText("名称 (用于标记区分)"), { key: "Enter" });
     await waitFor(() => {
       expect(invoke.mock.calls.some((entry) => entry[0] === "create_tunnel")).toBe(true);
     });

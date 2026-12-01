@@ -2,6 +2,16 @@
 
 SSH Forward 是一个 Windows 和 macOS 桌面端 SSH 端口转发工具，提供图形界面管理服务器和 Tunnel 配置。
 
+## 许可证
+
+本项目源码采用 [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0)，完整条款见 [LICENSE](LICENSE)。
+
+- 允许个人学习、研究、实验、测试、业余项目及其他非商业用途。
+- 禁止商业使用、商业分发、商业托管服务以及将本项目用于商业产品或商业服务。
+- 需要商业使用或商业授权，请联系项目维护者另行取得书面许可。
+
+PolyForm Noncommercial 是面向软件的源码可见非商业许可证，并非 OSI 严格定义的开源许可证；本项目明确选择“允许非商业使用、禁止商业使用”的许可范围。
+
 ## 下载
 
 前往 [Releases](https://github.com/RaInSLc/ssh_forward/releases) 下载最新版本。

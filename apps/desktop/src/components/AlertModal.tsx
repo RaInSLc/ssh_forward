@@ -1,4 +1,5 @@
-import type { AlertKind } from "../types";
+import type { AlertKind, Status } from "../types";
+import type { AlertPayload } from "../tunnelAlerts";
 import { Modal } from "./Modal";
 
 const ALERT_META: Record<AlertKind, { title: string; hint: string }> = {
@@ -16,29 +17,46 @@ const ALERT_META: Record<AlertKind, { title: string; hint: string }> = {
   },
 };
 
-export type AlertPayload = {
-  tunnel: string;
-  kind: AlertKind;
-  message: string;
-  paused: boolean;
-};
-
-export function AlertModal({ alert, close, diagnostics }: {
-  alert: AlertPayload;
+export function AlertModal({ alerts, statuses, close, diagnostics }: {
+  alerts: AlertPayload[];
+  statuses: Record<string, Status>;
   close: () => void;
-  diagnostics: () => void;
+  diagnostics: (tunnel: string) => void;
 }) {
-  const meta = ALERT_META[alert.kind];
-  return <Modal title={`连接异常：${meta.title}`} close={close}>
-    <p className="form-error" role="alert"><strong>{alert.tunnel}</strong><br />
-      {alert.paused
+  const single = alerts.length === 1;
+  const affected = new Set(alerts.map((alert) => alert.tunnel));
+  const active = Object.entries(statuses).filter(([, status]) => status.state !== "stopped");
+  const allAffected = active.length > 0 && active.every(([name]) => affected.has(name));
+  const title = single ? ALERT_META[alerts[0].kind].title
+    : allAffected ? "全部转发连接异常" : `${alerts.length} 个转发连接异常`;
+  const paused = alerts.filter((alert) => alert.paused).length;
+  return <Modal title={`连接异常：${title}`} close={close}>
+    <p className="form-error" role="alert"><strong>{single ? alerts[0].tunnel
+      : allAffected ? `全部 ${alerts.length} 个转发连接异常` : `${alerts.length} 个转发连接异常`}</strong><br />
+      {single ? alerts[0].paused
         ? "自动重连已暂停，恢复后需手动重试。"
-        : "程序将自动重试恢复连接。"}</p>
-    <p className="field-hint">{meta.hint}</p>
-    <pre className="alert-detail">{alert.message}</pre>
+        : "程序将自动重试恢复连接。"
+        : paused === alerts.length ? "全部转发自动重连已暂停，恢复后需手动重试。"
+          : paused ? `${paused} 个转发自动重连已暂停，需手动重试；其余转发将自动重试恢复连接。`
+          : "程序将自动重试恢复连接，本次异常已合并提示。"}</p>
+    {single ? <>
+      <p className="field-hint">{ALERT_META[alerts[0].kind].hint}</p>
+      <pre className="alert-detail">{alerts[0].message}</pre>
+    </> : <ul className="alert-list" aria-label="受影响的转发">
+      {alerts.map((alert) => <li key={alert.tunnel}>
+        <strong>{alert.tunnel}</strong>
+        <p className="field-hint">{ALERT_META[alert.kind].title} · {alert.paused ? "重连已暂停，需手动重试" : "正在自动重试"}</p>
+        <details><summary>查看错误详情</summary>
+          <p className="field-hint">{ALERT_META[alert.kind].hint}</p>
+          <pre className="alert-detail">{alert.message}</pre>
+        </details>
+        <div className="form-actions"><button type="button" onClick={() => diagnostics(alert.tunnel)}
+          aria-label={`查看 ${alert.tunnel} 的诊断日志`}>查看诊断日志</button></div>
+      </li>)}
+    </ul>}
     <div className="form-actions">
-      <button type="button" onClick={diagnostics}>查看诊断日志</button>
-      <button type="button" className="primary" onClick={close}>关闭</button>
+      {single && <button type="button" onClick={() => diagnostics(alerts[0].tunnel)}>查看诊断日志</button>}
+      <button type="button" className="primary" onClick={close}>{single ? "关闭" : "全部关闭"}</button>
     </div>
   </Modal>;
 }

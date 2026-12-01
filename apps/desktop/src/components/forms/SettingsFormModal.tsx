@@ -13,7 +13,8 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
 }) {
   return <Modal title="全局网络与连接保活设置" close={close}><form onSubmit={save}>
     <Field label="配置文件路径" value={configPath} set={setConfigPath} disabled={configBusy} />
-    <small className="field-hint">切换配置前必须停止所有 Tunnel；成功切换后下次启动会继续使用该路径。</small>
+    <small className="field-hint">切换配置前必须停止所有 Tunnel；成功切换后下次启动会继续使用该路径。
+      修改路径后需点击“切换配置”；“保存全局设置”只保存下方网络参数。</small>
     <div className="form-actions"><button type="button" disabled={configBusy}
       onClick={() => void validateConfig()}>校验配置</button>
       <button type="button" disabled={configBusy} onClick={() => void switchConfig()}>切换配置</button></div>

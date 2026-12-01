@@ -9,9 +9,9 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.24"
+version = "0.1.26"
 edition = "2024"
-license = "MIT"
+license-file = "LICENSE"
 authors = ["SSH Forward Contributors"]
 
 [workspace.dependencies]

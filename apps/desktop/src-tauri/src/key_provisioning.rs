@@ -1,15 +1,16 @@
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
 };
 
 use serde::{Deserialize, Serialize};
 use ssh_forward_config::{Auth, AuthType, ConfigLock, Host, load, save};
 
 use crate::{
-    key_provisioning_process::{command_output, configure_hidden, connection_arguments, run_ssh},
+    key_provisioning_process::{
+        command_output, command_output_with_input, connection_arguments, run_ssh,
+    },
     platform::{prefetch_host_key, unprotect_password},
     runtime::AppState,
 };
@@ -54,12 +55,9 @@ pub(crate) fn check_tools() -> Result<ToolStatus, String> {
     })
     .trim()
     .to_owned();
-    let keygen_available = Command::new("ssh-keygen")
-        .arg("-?")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok();
+    // ssh-keygen -? may exit nonzero even when the tool is available.
+    command_output(Command::new("ssh-keygen").arg("-?"))?;
+    let keygen_available = true;
     if version.is_empty() || !keygen_available {
         return Err("未找到可用的 OpenSSH ssh/ssh-keygen 工具".into());
     }
@@ -128,16 +126,27 @@ pub(crate) fn verify_key(
     private_key_path: &str,
 ) -> Result<KeyInfo, String> {
     let (path, config, host) = current_host(state, host_id)?;
+    verify_key_for_host(&path, &config, &host, private_key_path)
+}
+
+fn verify_key_for_host(
+    path: &Path,
+    config: &ssh_forward_config::Config,
+    host: &Host,
+    private_key_path: &str,
+) -> Result<KeyInfo, String> {
+    let private_snapshot = PrivateKeySnapshot::capture(private_key_path)?;
     let key = inspect_key(Path::new(private_key_path))?;
-    let known_hosts = ssh_forward_core::known_hosts_path(&path);
+    let known_hosts = ssh_forward_core::known_hosts_path(path);
     let args = connection_arguments(
-        &config,
-        &host,
+        config,
+        host,
         Some(&known_hosts),
         false,
         Some(Path::new(&key.private_key_path)),
     )?;
     require_success(run_ssh(args, Some("true"), None, None)?, "私钥登录验证失败")?;
+    private_snapshot.check()?;
     Ok(key)
 }
 
@@ -147,18 +156,64 @@ pub(crate) fn commit_key(
     private_key_path: &str,
     remove_stored_password: bool,
 ) -> Result<KeyInfo, String> {
+    commit_key_with_verifier(
+        state,
+        host_id,
+        private_key_path,
+        remove_stored_password,
+        verify_key_for_host,
+    )
+}
+
+fn commit_key_with_verifier(
+    state: &AppState,
+    host_id: &str,
+    private_key_path: &str,
+    remove_stored_password: bool,
+    verify: impl FnOnce(&Path, &ssh_forward_config::Config, &Host, &str) -> Result<KeyInfo, String>,
+) -> Result<KeyInfo, String> {
     if !remove_stored_password {
         return Err("切换为私钥认证前必须明确同意删除本地保存的密码".into());
     }
-    let key = verify_key(state, host_id, private_key_path)?;
+    let (path, config, host, generation) = {
+        let _operation = state
+            .config_operation
+            .lock()
+            .map_err(|_| "配置操作锁不可用")?;
+        let (path, config, host) = current_host(state, host_id)?;
+        let generation = state
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        (path, config, host, generation)
+    };
+    let private_snapshot = PrivateKeySnapshot::capture(private_key_path)?;
+    let key = verify(&path, &config, &host, private_key_path)?;
     let _operation = state
         .config_operation
         .lock()
         .map_err(|_| "配置操作锁不可用")?;
-    let (path, _, host) = current_host(state, host_id)?;
+    let active_path = state
+        .config_path
+        .lock()
+        .map_err(|_| "配置路径锁不可用")?
+        .clone();
+    if active_path != path
+        || state
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+            != generation
+    {
+        return Err("配置在私钥验证期间已变化，请重新执行".into());
+    }
 
     let _guard = ConfigLock::acquire(&path).map_err(|error| error.to_string())?;
     let mut latest = load(&path).map_err(|error| error.to_string())?;
+    // 文件锁覆盖比较和写入，也检测未经过本进程generation计数的外部修改。
+    if serde_json::to_value(&latest).map_err(|error| error.to_string())?
+        != serde_json::to_value(&config).map_err(|error| error.to_string())?
+    {
+        return Err("配置在私钥验证期间已变化，请重新执行".into());
+    }
     let current = latest
         .hosts
         .iter_mut()
@@ -174,11 +229,36 @@ pub(crate) fn commit_key(
         encrypted_password: None,
     };
     current.identities_only = Some(true);
+    private_snapshot.check()?;
     save(&path, &latest).map_err(|error| error.to_string())?;
     state
         .config_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     Ok(key)
+}
+
+#[cfg(test)]
+#[path = "key_provisioning_commit_tests.rs"]
+mod commit_tests;
+
+struct PrivateKeySnapshot {
+    path: PathBuf,
+    contents: Vec<u8>,
+}
+
+impl PrivateKeySnapshot {
+    fn capture(path: &str) -> Result<Self, String> {
+        let path = absolute_path(path)?;
+        let contents = fs::read(&path).map_err(|_| "无法读取待验证的私钥文件")?;
+        Ok(Self { path, contents })
+    }
+
+    fn check(&self) -> Result<(), String> {
+        match fs::read(&self.path) {
+            Ok(contents) if contents == self.contents => Ok(()),
+            _ => Err("私钥文件在验证期间已变化或无法读取，请重新执行".into()),
+        }
+    }
 }
 
 fn inspect_key(private: &Path) -> Result<KeyInfo, String> {
@@ -189,24 +269,12 @@ fn inspect_key(private: &Path) -> Result<KeyInfo, String> {
         return Err("公钥格式无效".into());
     }
     let mut fingerprint = Command::new("ssh-keygen");
-    fingerprint
-        .args(["-lf", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_hidden(&mut fingerprint);
-    let mut child = fingerprint
-        .spawn()
-        .map_err(|error| format!("无法读取密钥指纹：{error}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("无法写入公钥")?
-        .write_all(public.as_bytes())
-        .map_err(|error| error.to_string())?;
-    let output = child
-        .wait_with_output()
-        .map_err(|error| error.to_string())?;
+    fingerprint.args(["-lf", "-"]);
+    let output = command_output_with_input(
+        &mut fingerprint,
+        Some(public.as_bytes().to_vec()),
+        std::time::Duration::from_secs(30),
+    )?;
     let output = require_success(output, "无法读取密钥指纹")?;
     let fields = String::from_utf8_lossy(&output.stdout)
         .split_whitespace()

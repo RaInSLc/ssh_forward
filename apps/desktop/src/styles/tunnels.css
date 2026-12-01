@@ -422,15 +422,6 @@
 .view-table .tunnels-grid {
   display: none;
 }
-/* 屏幕不够宽时，无论如何自动切为表格视图，防止卡片被挤压变形 */
-@media (max-width: 900px) {
-  .view-grid .tunnels-grid {
-    display: none !important;
-  }
-  .view-grid .table-wrapper {
-    display: block !important;
-  }
-}
 
 @media (max-width: 560px) {
   .tunnel-group-cards {

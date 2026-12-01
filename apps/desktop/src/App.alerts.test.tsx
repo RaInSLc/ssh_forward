@@ -30,6 +30,72 @@ beforeEach(() => {
 });
 
 describe("连接异常统一弹窗", () => {
+  it("全部掉线合并显示，一次关闭整批且重复快照不再弹出", async () => {
+    const failed = { state: "reconnecting", message: "reset", alertKind: "networkError" };
+    invoke.mockImplementation(async (command: string) => command === "get_snapshot"
+      ? snapshot({ forward: failed, second: failed, idle: { state: "stopped" } },
+        [tunnel(), tunnel("tunnel-2", "second"), tunnel("tunnel-3", "idle")]) : undefined);
+    render(<App />); await waitForHost();
+    const dialog = await screen.findByRole("dialog", { name: "连接异常：全部转发连接异常" });
+    expect(within(dialog).getByText("全部 2 个转发连接异常")).toBeTruthy();
+    expect(within(dialog).getByRole("list", { name: "受影响的转发" }).children).toHaveLength(2);
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "全部关闭" }));
+    await act(async () => { fireEvent(document, new Event("visibilitychange")); });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("跨轮询掉线更新同一弹窗，混合异常保留逐项原因和暂停状态", async () => {
+    const failed = { state: "reconnecting", message: "reset", alertKind: "networkError" };
+    let statuses: Record<string, unknown> = { forward: failed, second: { state: "running" }, third: { state: "running" } };
+    invoke.mockImplementation(async (command: string) => command === "get_snapshot"
+      ? snapshot(statuses, [tunnel(), tunnel("tunnel-2", "second"), tunnel("tunnel-3", "third")]) : undefined);
+    render(<App />); await waitForHost();
+    const initial = await screen.findByRole("dialog", { name: /网络异常/ });
+    statuses = { ...statuses, second: { state: "paused", message: "refused", alertKind: "sshUnreachable" } };
+    await act(async () => { fireEvent(document, new Event("visibilitychange")); });
+    const dialog = await screen.findByRole("dialog", { name: "连接异常：2 个转发连接异常" });
+    expect(dialog).toBe(initial);
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(within(dialog).getByText(/1 个转发自动重连已暂停/)).toBeTruthy();
+    expect(within(dialog).getByText("reset")).toBeTruthy();
+    expect(within(dialog).getByText("refused")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "全部关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("未关闭弹窗移除恢复和删除的转发，全部恢复时自动关闭", async () => {
+    const failed = { state: "reconnecting", message: "reset", alertKind: "networkError" };
+    let statuses: Record<string, unknown> = { forward: failed, second: failed };
+    invoke.mockImplementation(async (command: string) => command === "get_snapshot"
+      ? snapshot(statuses, [tunnel(), tunnel("tunnel-2", "second")]) : undefined);
+    render(<App />); await waitForHost();
+    await screen.findByRole("dialog", { name: /全部转发连接异常/ });
+    statuses = { forward: { state: "running" }, second: failed };
+    await act(async () => { fireEvent(document, new Event("visibilitychange")); });
+    const dialog = await screen.findByRole("dialog", { name: "连接异常：网络异常" });
+    expect(within(dialog).getByText("second")).toBeTruthy();
+    expect(within(dialog).queryByText("forward")).toBeNull();
+    statuses = { forward: { state: "running" } };
+    await act(async () => { fireEvent(document, new Event("visibilitychange")); });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("汇总中可打开指定转发诊断，不再接着弹出其他告警", async () => {
+    const failed = { state: "reconnecting", message: "reset", alertKind: "networkError" };
+    invoke.mockImplementation(async (command: string, payload?: { name?: string }) => {
+      if (command === "get_snapshot") return snapshot({ forward: failed, second: failed },
+        [tunnel(), tunnel("tunnel-2", "second")]);
+      if (command === "get_tunnel_diagnostics") return `diag:${payload?.name}`;
+    });
+    render(<App />); await waitForHost();
+    const dialog = await screen.findByRole("dialog", { name: /全部转发连接异常/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "查看 second 的诊断日志" }));
+    expect(await screen.findByText("diag:second")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: /连接异常/ })).toBeNull();
+    expect(invoke).toHaveBeenCalledWith("get_tunnel_diagnostics", { name: "second" });
+  });
+
   it("reconnecting 告警弹统一弹窗，同一告警不重复弹出", async () => {
     let call = 0;
     invoke.mockImplementation(async (command: string) => {

@@ -17,6 +17,29 @@ use thiserror::Error;
 pub use arguments::{check_local_port, openssh_arguments};
 pub use logging::rotated_log_path;
 pub use process::{OpenSshForward, SshExitReport};
+#[cfg(windows)]
+pub use windows_job::ScopedProcessJob;
+
+#[cfg(unix)]
+pub type ProcessGroup = libc::pid_t;
+
+#[cfg(unix)]
+pub fn configure_process(command: &mut std::process::Command) {
+    unix_process::configure(command);
+}
+
+#[cfg(unix)]
+pub fn process_group(child: &std::process::Child) -> Option<libc::pid_t> {
+    unix_process::process_group(child)
+}
+
+#[cfg(unix)]
+pub fn terminate_process(
+    child: &mut std::process::Child,
+    process_group: Option<ProcessGroup>,
+) -> std::io::Result<()> {
+    unix_process::terminate(child, process_group)
+}
 
 #[derive(Debug, Error)]
 pub enum SshError {

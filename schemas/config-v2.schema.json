@@ -16,8 +16,8 @@
           "description": "accept_new：首次连接自动登记，密钥变更则拒绝；strict：未知主机直接拒绝；insecure：完全不校验（存在中间人风险）。"
         },
         "connect_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 10 },
-        "server_alive_interval_seconds": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 15 },
-        "server_alive_count_max": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 3 },
+        "server_alive_interval_seconds": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 15 },
+        "server_alive_count_max": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 3 },
         "tcp_keep_alive": { "type": "boolean", "default": true },
         "compression": { "type": "boolean", "default": false }
       },

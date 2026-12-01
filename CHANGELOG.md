@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] - 2026-12-01
+
+### Changed
+- **许可证调整**：项目采用 PolyForm Noncommercial License 1.0.0，允许非商业使用并禁止商业使用；同步 Rust workspace、桌面端 package、README 和根目录 `LICENSE`。
+- **仓库开源设置**：GitHub 仓库可见性调整为公开；完整 Git 历史仍需遵守许可证和现有敏感信息管理约束。
+
+## [0.1.26] - 2026-11-04
+
+### Fixed
+- **宽窗口滚动条悬空**：`.workspace` 不再自身限宽 1200px 居中，改为占满右侧列宽作为滚动容器（滚动条贴窗口右缘），内容限宽居中下沉到直接子元素（页头、操作提示、批量工具栏、隧道容器）。修复宽窗口下垂直滚动条漂浮在页面中部、与窗口右缘之间出现大片空白的问题。
+- **滚动条槽位稳定**：`.workspace` 增加 `scrollbar-gutter: stable`，内容增减导致滚动条出现/消失时布局不再抖动。
+- **操作提示居中兼容**：`.operation-notice` 的 `margin` 简写改为 `margin-block`，避免覆盖水平居中规则。
+- **密钥工具测试时序脆弱修复**：`inherited_pipes_do_not_extend_local_or_ssh_deadlines` 中占住管道的子进程休眠时长由 4s 拉长至 15s、耗时断言上限由 3s 放宽至 7s，消除全量并行测试负载下「进程启动延迟」与「Deadline 被管道延长（≈4s）」无法区分导致的偶发失败。
+
+### Improved
+- **全项目健壮性增强（2026-12-01 16:13:37 +08:00）**：统一 Rust、Tauri 和桌面端对带方括号 IPv6、本机回环及 IPv4/IPv6 通配绑定地址的判断；修复密钥向导和 Host Key 预取的 IPv6 SSH 目标格式；Unix 密钥工具超时时回收进程组，避免后代进程继续持有管道；使配置 Schema 的 SSH 保活零值约束与实际实现一致，并在设置保存后恢复正常同步状态。范围包括 `crates/ssh-forward-config`、`crates/ssh-forward-ssh`、`apps/desktop/src-tauri`、`apps/desktop/src` 和 `schemas/config-v2.schema.json`。
+- **回归验证**：本地 Windows 全量 `cargo test --workspace` 通过（58 个桌面端测试）；前端测试通过（11 个测试文件、88 个用例），并通过 TypeScript 检查、格式化、workspace Clippy、生产构建、版本/Schema/IPC/代码行数检查。
+
+## [0.1.25] - 2026-10-23
+
+### Fixed
+- **桌面交互闭环**：Tunnel 表单提供明确的确认、取消按钮，Enter 辅助提交；修复主按钮白底白字、可选字段被强制填写、窄窗口覆盖视图选择、复制副本隐式切换全局模式、操作反馈不可见以及密钥向导忙碌时关闭导致卡住的问题。
+- **多个转发异常合并提示**：同批掉线改为一个汇总弹窗，显示受影响数量、逐项错误和诊断入口；后续轮询合并新增异常并移除恢复项，一次关闭整批提示。
+
 ## [0.1.24] - 2026-10-18
 
 ### Changed

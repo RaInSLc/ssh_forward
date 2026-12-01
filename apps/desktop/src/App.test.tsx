@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "./App";
+import { clickSubmit } from "./testFormActions";
 
 // vi.hoisted 保证 mock 句柄在 vi.mock 工厂（会被提升到 import 之前）执行时已初始化。
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -100,11 +101,6 @@ async function renderApp(tunnels: unknown[] = []) {
   );
   render(<App />);
   await within(hostList()).findByText(HOST_NAME);
-}
-
-/** 点击表单里的提交按钮（<button> 未写 type，默认为 submit）。 */
-function clickSubmit(label: string) {
-  fireEvent.click(screen.getByRole("button", { name: label }));
 }
 
 /**

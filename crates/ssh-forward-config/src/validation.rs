@@ -254,12 +254,15 @@ fn validate_jump_chain(config: &Config, origin: &crate::Host) -> Result<(), Conf
 }
 
 fn is_supported_bind_address(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "::1" | "localhost" | "0.0.0.0")
+    matches!(
+        normalize_bind_address(host).as_str(),
+        "127.0.0.1" | "::1" | "localhost" | "0.0.0.0" | "::"
+    )
 }
 
 pub fn listen_addresses_conflict(left: &str, right: &str) -> bool {
-    let left = left.trim().to_ascii_lowercase();
-    let right = right.trim().to_ascii_lowercase();
+    let left = normalize_bind_address(left);
+    let right = normalize_bind_address(right);
     if left == right {
         return true;
     }
@@ -267,6 +270,16 @@ pub fn listen_addresses_conflict(left: &str, right: &str) -> bool {
     loopback(&left) && loopback(&right)
         || left == "0.0.0.0" && matches!(right.as_str(), "localhost" | "127.0.0.1")
         || right == "0.0.0.0" && matches!(left.as_str(), "localhost" | "127.0.0.1")
+        || left == "::" && matches!(right.as_str(), "localhost" | "::1")
+        || right == "::" && matches!(left.as_str(), "localhost" | "::1")
+}
+
+fn normalize_bind_address(host: &str) -> String {
+    let host = host.trim();
+    host.strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host)
+        .to_ascii_lowercase()
 }
 
 fn require_nonempty(value: &str, field: &str) -> Result<(), ConfigError> {
@@ -413,8 +426,11 @@ mod tests {
     fn detects_equivalent_listen_addresses_conservatively() {
         assert!(listen_addresses_conflict("localhost", "127.0.0.1"));
         assert!(listen_addresses_conflict("LOCALHOST", "::1"));
+        assert!(listen_addresses_conflict("[::1]", "::1"));
+        assert!(listen_addresses_conflict("::", "[::1]"));
         assert!(listen_addresses_conflict("0.0.0.0", "127.0.0.1"));
         assert!(!listen_addresses_conflict("0.0.0.0", "::1"));
+        assert!(!listen_addresses_conflict("::", "127.0.0.1"));
         assert!(!listen_addresses_conflict("127.0.0.1", "192.168.1.20"));
     }
 }

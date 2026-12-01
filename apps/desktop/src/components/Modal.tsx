@@ -62,7 +62,7 @@ export function Modal({ title, close, children }: {
   );
 }
 
-export function Field({ label, value, set, type = "text", min, max, step, disabled }: {
+export function Field({ label, value, set, type = "text", min, max, step, disabled, required = type !== "password" }: {
   label: string;
   value: string | number;
   set: (value: string) => void;
@@ -71,8 +71,9 @@ export function Field({ label, value, set, type = "text", min, max, step, disabl
   max?: number;
   step?: number;
   disabled?: boolean;
+  required?: boolean;
 }) {
-  return <label>{label}<input required={type !== "password"} type={type} value={value}
+  return <label>{label}<input required={required} type={type} value={value}
     min={min} max={max} step={step} disabled={disabled}
     onChange={(event) => set(event.target.value)} /></label>;
 }

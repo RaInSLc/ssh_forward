@@ -1,6 +1,6 @@
 import type { Host, Theme, ViewMode } from "../types";
 
-export function Sidebar({ hosts, advancedMode, notice, supervisor, scheduler, path, version, openHost, openSettings, openAbout }: {
+export function Sidebar({ hosts, advancedMode, supervisor, scheduler, path, version, openHost, openSettings, openAbout }: {
   hosts: Host[]; advancedMode: boolean; notice: string; path?: string; version: string;
   supervisor?: { state: "running" | "stopped" | "failed"; message?: string };
   scheduler?: { active: number; pending: number; limit: number };
@@ -21,7 +21,7 @@ export function Sidebar({ hosts, advancedMode, notice, supervisor, scheduler, pa
     {!hosts.length && <div className="empty-sidebar">点击下方按钮添加首个 SSH 服务器</div>}</div>
     <button className="outline add-host-btn" onClick={() => openHost()}>+ 添加服务器</button>
     <button className="settings-link-btn" onClick={openSettings}>全局网络与保活设置</button>
-    <footer><span>{notice}</span>{supervisor && supervisor.state !== "running" &&
+    <footer>{supervisor && supervisor.state !== "running" &&
       <span className="supervisor-warning">自动重连服务：{supervisor.state === "failed" ? `异常${supervisor.message ? `：${supervisor.message}` : ""}` : "已停止"}</span>}
       {scheduler && (scheduler.active > 0 || scheduler.pending > 0) &&
         <span>自动任务：活跃 {scheduler.active}/{scheduler.limit} · 等待 {scheduler.pending}</span>}
@@ -40,13 +40,16 @@ export function WorkspaceHeader({ advancedMode, viewMode, groupByHost, theme, ha
   return <header><div><p className="eyebrow">
     {advancedMode ? "FORWARDS & PROXY / 进阶转发与代理" : "LOCAL FORWARDS / 本地端口转发"}
   </p><h1>转发控制台</h1></div><div className="header-actions">
-    <button className={`mode-toggle-btn ${advancedMode ? "active" : ""}`} onClick={toggleAdvanced}>
+    <button className={`mode-toggle-btn ${advancedMode ? "active" : ""}`} aria-pressed={advancedMode}
+      title={advancedMode ? "关闭高级设置" : "显示代理、反向转发与高级参数"} onClick={toggleAdvanced}>
       {advancedMode ? "高级模式：已开启" : "开启高级设置"}</button>
-    <button className="view-toggle-btn" onClick={toggleView}>{viewMode === "grid" ? "切换表格" : "切换卡片"}</button>
+    <button className="view-toggle-btn" title={viewMode === "grid" ? "切换到表格视图" : "切换到卡片视图"}
+      onClick={toggleView}>{viewMode === "grid" ? "切换表格" : "切换卡片"}</button>
     <button className={`view-toggle-btn ${groupByHost ? "active" : ""}`} onClick={toggleGroup}
+      title={groupByHost ? "取消按服务器分组" : "按服务器分组"}
       aria-pressed={groupByHost}>{groupByHost ? "已分组" : "分组"}</button>
     <button className="theme-toggle" onClick={toggleTheme}>{theme === "light" ? "夜间" : "日间"}</button>
-    <button className="primary" disabled={!hasHosts} onClick={openTunnel}>
+    <button className="primary" disabled={!hasHosts} title={hasHosts ? "新建转发" : "请先添加 SSH 服务器"} onClick={openTunnel}>
       {advancedMode ? "+ 新建 Tunnel / 代理" : "+ 新建 Tunnel"}</button>
   </div></header>;
 }

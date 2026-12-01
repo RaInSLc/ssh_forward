@@ -32,6 +32,9 @@ const statusLabels = {
   error: "异常",
 } as const;
 
+const endpointAddress = (host: string, port: number) =>
+  `${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
+
 export function presentTunnel(
   tunnel: Tunnel,
   hosts: Host[],
@@ -54,26 +57,26 @@ export function presentTunnel(
   if (tunnel.type === "dynamic") {
     return {
       ...base, modeShort: "SOCKS5", modeLong: "SOCKS5 动态代理",
-      sourceLabel: "代理端口", sourceAddress: `${tunnel.local.host}:${tunnel.local.port}`,
+      sourceLabel: "代理端口", sourceAddress: endpointAddress(tunnel.local.host, tunnel.local.port),
       targetLabel: "出口", targetAddress: `${host?.hostname ?? "远端服务器"} 全网`,
-      copyAddress: `socks5://${tunnel.local.host}:${tunnel.local.port}`,
+      copyAddress: `socks5://${endpointAddress(tunnel.local.host, tunnel.local.port)}`,
       copyLabel: "复制代理",
     };
   }
   if (tunnel.type === "remote") {
     return {
       ...base, modeShort: "Remote", modeLong: "Remote 反向转发",
-      sourceLabel: "远端绑定", sourceAddress: `${remote.host}:${remote.port}`,
-      targetLabel: "本地目标", targetAddress: `${tunnel.local.host}:${tunnel.local.port}`,
-      copyAddress: `${host?.hostname ?? "服务器地址"}:${remote.port}`,
+      sourceLabel: "远端绑定", sourceAddress: endpointAddress(remote.host, remote.port),
+      targetLabel: "本地目标", targetAddress: endpointAddress(tunnel.local.host, tunnel.local.port),
+      copyAddress: endpointAddress(host?.hostname ?? "服务器地址", remote.port),
       copyLabel: "复制远端绑定地址",
     };
   }
   return {
     ...base, modeShort: "Local", modeLong: "Local 本地转发",
-    sourceLabel: "本地监听", sourceAddress: `${tunnel.local.host}:${tunnel.local.port}`,
-    targetLabel: "远端目标", targetAddress: `${remote.host}:${remote.port}`,
-    copyAddress: `http://${tunnel.local.host}:${tunnel.local.port}`,
+    sourceLabel: "本地监听", sourceAddress: endpointAddress(tunnel.local.host, tunnel.local.port),
+    targetLabel: "远端目标", targetAddress: endpointAddress(remote.host, remote.port),
+    copyAddress: `http://${endpointAddress(tunnel.local.host, tunnel.local.port)}`,
     copyLabel: "复制地址",
   };
 }
