@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction } from "react";
 import type { Action, Host, Status, Tunnel, TunnelGroup, ViewMode } from "../types";
 import { presentTunnel, type TunnelPresentation } from "../tunnelPresentation";
+import { formatUptime } from "../tunnelUsage";
 
 type Props = {
   hosts: Host[];
@@ -12,11 +13,15 @@ type Props = {
   viewMode: ViewMode;
   advancedMode: boolean;
   selectedIds: string[];
+  pinnedIds: string[];
   batchBusy: boolean;
   copiedId: string | null;
+  hasActiveFilter?: boolean;
   toggleGroup: (key: string) => void;
   toggleSelected: (id: string) => void;
+  togglePinned: (id: string) => void;
   setSelectedIds: Dispatch<SetStateAction<string[]>>;
+  runGroup: (command: "start_tunnel" | "stop_tunnel", items: Tunnel[]) => Promise<void>;
   copy: (text: string, id: string) => void;
   action: Action;
   edit: (tunnel: Tunnel) => void;
@@ -32,9 +37,25 @@ function Selection({ model, props }: { model: TunnelPresentation; props: Props }
     onChange={() => props.toggleSelected(model.tunnel.id)} />;
 }
 
+function PinButton({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
+  const pinned = props.pinnedIds.includes(tunnel.id);
+  return <button
+    type="button"
+    className={`pin-btn ${pinned ? "active" : ""}`}
+    aria-label={pinned ? `取消置顶 ${tunnel.name}` : `置顶 ${tunnel.name}`}
+    aria-pressed={pinned}
+    title={pinned ? "取消置顶" : "置顶到最前"}
+    onClick={() => props.togglePinned(tunnel.id)}
+  >{pinned ? "★" : "☆"}</button>;
+}
+
 function GroupHeader({ group, props, cards = false }: { group: TunnelGroup; props: Props; cards?: boolean }) {
   const collapsed = props.groupByHost && props.collapsedGroups.includes(group.key);
   const running = group.tunnels.filter((tunnel) => props.statuses[tunnel.name]?.state === "running").length;
+  const active = group.tunnels.filter((tunnel) => {
+    const state = props.statuses[tunnel.name]?.state;
+    return state === "running" || state === "starting" || state === "reconnecting";
+  }).length;
   const groupIds = group.tunnels.map((tunnel) => tunnel.id);
   const selectedCount = groupIds.filter((id) => props.selectedIds.includes(id)).length;
   const allSelected = selectedCount === groupIds.length;
@@ -55,6 +76,14 @@ function GroupHeader({ group, props, cards = false }: { group: TunnelGroup; prop
       <strong>{group.name}</strong><span className="tunnel-group-caption">{group.caption}</span>
       <span className="tunnel-group-count">{group.tunnels.length} 条转发{running ? ` · ${running} 运行中` : ""}</span>
     </button>
+    <div className="tunnel-group-quick-actions">
+      <button type="button" className="btn-sm" disabled={props.batchBusy || active === group.tunnels.length}
+        title={`并发启动 ${group.name} 本组所有未运行转发`}
+        onClick={() => void props.runGroup("start_tunnel", group.tunnels)}>启动本组</button>
+      {active > 0 && <button type="button" className="btn-sm" disabled={props.batchBusy}
+        title={`并发停止 ${group.name} 本组所有运行中转发`}
+        onClick={() => void props.runGroup("stop_tunnel", group.tunnels)}>停止本组</button>}
+    </div>
   </div>;
 }
 
@@ -73,8 +102,19 @@ function Route({ model, compact = false }: { model: TunnelPresentation; compact?
   </div></div>;
 }
 
+function RuntimeMeta({ model }: { model: TunnelPresentation }) {
+  const uptime = model.running ? formatUptime(model.status.startedAtMs) : "";
+  const reconnects = model.status.reconnectCount ?? 0;
+  if (!uptime && !reconnects) return null;
+  const parts = [uptime, reconnects > 0 ? `重连 ${reconnects} 次` : ""].filter(Boolean);
+  return <small className="runtime-meta">{parts.join(" · ")}</small>;
+}
+
 function StatusBadge({ model }: { model: TunnelPresentation }) {
-  return <span className={`status ${model.status.state}`}>{model.statusLabel}</span>;
+  return <div className="status-stack">
+    <span className={`status ${model.status.state}`}>{model.statusLabel}</span>
+    <RuntimeMeta model={model} />
+  </div>;
 }
 
 function ToggleButton({ model, props, compact = false }: {
@@ -123,6 +163,7 @@ function ErrorDetails({ model, props, compact = false }: {
 function TableRow({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
   const model = presentTunnel(tunnel, props.hosts, props.statuses[tunnel.name]);
   return <tr key={tunnel.id}><td><div className="table-title-cell"><Selection model={model} props={props} />
+    <PinButton tunnel={tunnel} props={props} />
     <strong>{tunnel.name}</strong>{props.advancedMode && <span className={`mode-badge ${tunnel.type}`}>{model.modeShort}</span>}
     {props.advancedMode && tunnel.gateway_ports && <span className="mode-badge gateway">共享</span>}
   </div><ErrorDetails model={model} props={props} compact /></td>
@@ -153,16 +194,19 @@ function TunnelTable({ props }: { props: Props }) {
 function TunnelCard({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
   const model = presentTunnel(tunnel, props.hosts, props.statuses[tunnel.name]);
   return <article className={`tunnel-card ${tunnel.type}`}><div className="tunnel-head"><div>
-    <div className="tunnel-title-row"><Selection model={model} props={props} /><h2>{tunnel.name}</h2>
+    <div className="tunnel-title-row"><Selection model={model} props={props} />
+      <PinButton tunnel={tunnel} props={props} /><h2>{tunnel.name}</h2>
       {props.advancedMode && <span className={`mode-badge ${tunnel.type}`}>{model.modeLong}</span>}
       {props.advancedMode && tunnel.gateway_ports && <span className="mode-badge gateway">局域网共享</span>}
     </div><Route model={model} /></div><StatusBadge model={model} /></div>
     <ErrorDetails model={model} props={props} />
-    <div className="actions"><UtilityActions model={model} props={props} />
+    <div className="actions actions-primary"><UtilityActions model={model} props={props} />
       <ToggleButton model={model} props={props} />
+    </div>
+    <div className="actions actions-secondary">
       <button onClick={() => props.edit(tunnel)}>编辑</button>
       <button title="以该条目为模板创建新条目" onClick={() => props.duplicate(tunnel)}>创建副本</button>
-      <button className="danger-link" onClick={() => void props.remove(tunnel.name)}>删除</button>
+      <button className="danger-link actions-danger-end" onClick={() => void props.remove(tunnel.name)}>删除</button>
     </div></article>;
 }
 
@@ -178,9 +222,14 @@ function TunnelCards({ props }: { props: Props }) {
 }
 
 export function TunnelList(props: Props) {
+  const visibleCount = props.groups.reduce((sum, group) => sum + group.tunnels.length, 0);
   return <div className={`tunnels-container view-${props.viewMode}`} inert={props.batchBusy}>
     <TunnelTable props={props} /><TunnelCards props={props} />
     {!props.tunnels.length && <div className="zero"><h2>还没有创建 Tunnel</h2>
       <p>点击上方“+ 新建 Tunnel”，建立首条本地端口转发。</p></div>}
+    {props.tunnels.length > 0 && visibleCount === 0 && props.hasActiveFilter && <div className="zero">
+      <h2>没有匹配的转发</h2>
+      <p>请调整搜索关键词或状态筛选条件。</p>
+    </div>}
   </div>;
 }

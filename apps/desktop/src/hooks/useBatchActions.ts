@@ -4,8 +4,10 @@ import type { Snapshot, Tunnel } from "../types";
 
 type BatchCommand = "start_tunnel" | "stop_tunnel";
 
-// 与后端 supervisor.rs 的 MAX_START_WORKERS 保持一致，避免单机/SSH 服务端瞬时并发过高。
-export const BATCH_CONCURRENCY = 4;
+// 按服务器分主机限流：同主机并发不超过 3，防止触发 sshd MaxStartups；跨主机总并发上限 6。
+export const MAX_HOST_CONCURRENCY = 3;
+export const MAX_GLOBAL_CONCURRENCY = 6;
+export const BATCH_CONCURRENCY = MAX_HOST_CONCURRENCY;
 
 function formatInFlightResult(command: BatchCommand, names: string[]): string {
   const verb = command === "start_tunnel" ? "启动" : "停止";
@@ -68,41 +70,58 @@ export function useBatchActions(
       }
 
       if (!cancel.current && queue.length > 0) {
-        let cursor = 0;
+        const pending = [...queue];
         const activeNames: string[] = [];
+        const activeByHost = new Map<string, number>();
+        let activeTotal = 0;
         const syncInFlight = () => {
           if (activeNames.length > 0) {
             setResult(formatInFlightResult(command, activeNames));
           }
         };
-        const worker = async () => {
-          while (!cancel.current) {
-            const index = cursor;
-            if (index >= queue.length) break;
-            cursor += 1;
-            const tunnel = queue[index];
-            activeNames.push(tunnel.name);
-            syncInFlight();
-            try {
-              await invoke(command, { name: tunnel.name });
-              succeeded += 1;
-              if (command === "start_tunnel") startedIds.push(tunnel.id);
-            } catch (error) {
-              failures.push(`${tunnel.name}: ${String(error)}`);
-              failedItems.push(tunnel);
-            } finally {
-              const pos = activeNames.indexOf(tunnel.name);
-              if (pos >= 0) activeNames.splice(pos, 1);
-              setProgress({ done: succeeded + skipped + failures.length, total: items.length });
-              syncInFlight();
+
+        await new Promise<void>((resolveAll) => {
+          const schedule = () => {
+            if (activeTotal === 0 && (cancel.current || pending.length === 0)) {
+              resolveAll();
+              return;
             }
-          }
-        };
-        const workers = Array.from(
-          { length: Math.min(BATCH_CONCURRENCY, queue.length) },
-          () => worker(),
-        );
-        await Promise.all(workers);
+            if (cancel.current) return;
+            while (activeTotal < MAX_GLOBAL_CONCURRENCY && pending.length > 0) {
+              const nextIndex = pending.findIndex(
+                (item) => (activeByHost.get(item.host_id) ?? 0) < MAX_HOST_CONCURRENCY,
+              );
+              if (nextIndex < 0) break;
+              const [tunnel] = pending.splice(nextIndex, 1);
+              activeTotal += 1;
+              activeByHost.set(tunnel.host_id, (activeByHost.get(tunnel.host_id) ?? 0) + 1);
+              activeNames.push(tunnel.name);
+              syncInFlight();
+
+              void invoke(command, { name: tunnel.name })
+                .then(() => {
+                  succeeded += 1;
+                  if (command === "start_tunnel") startedIds.push(tunnel.id);
+                })
+                .catch((error) => {
+                  failures.push(`${tunnel.name}: ${String(error)}`);
+                  failedItems.push(tunnel);
+                })
+                .finally(() => {
+                  activeTotal -= 1;
+                  const count = (activeByHost.get(tunnel.host_id) ?? 1) - 1;
+                  if (count <= 0) activeByHost.delete(tunnel.host_id);
+                  else activeByHost.set(tunnel.host_id, count);
+                  const pos = activeNames.indexOf(tunnel.name);
+                  if (pos >= 0) activeNames.splice(pos, 1);
+                  setProgress({ done: succeeded + skipped + failures.length, total: items.length });
+                  syncInFlight();
+                  schedule();
+                });
+            }
+          };
+          schedule();
+        });
       }
 
       if (startedIds.length > 0) {

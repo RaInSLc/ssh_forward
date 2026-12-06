@@ -7,6 +7,7 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: "jsdom",
+    pool: "threads",
     include: ["src/**/*.test.{ts,tsx}"],
     // 不启用 globals：测试中显式 import vitest API，无需改动 tsconfig 的 types。
     globals: false,

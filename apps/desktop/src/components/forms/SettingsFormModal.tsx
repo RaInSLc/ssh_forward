@@ -1,24 +1,141 @@
-import type { FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { hostKeyPolicyLabels } from "../../appDefaults";
-import type { HostKeyPolicy, SettingsForm } from "../../types";
+import type { AppPreferences, HostKeyPolicy, SettingsForm, SshConfigHostCandidate } from "../../types";
 import { Field, Modal } from "../Modal";
 
 export function SettingsFormModal({ form, update, configPath, setConfigPath, knownHostsPath,
-  configMessage, configBusy, error, close, save, validateConfig, switchConfig }: {
+  configMessage, configBusy, error, close, save, validateConfig, switchConfig, onHostsImported }: {
   form: SettingsForm; update: (patch: Partial<SettingsForm>) => void; knownHostsPath?: string;
   configPath: string; setConfigPath: (path: string) => void; configMessage: string;
   configBusy: boolean;
   error: string; close: () => void; save: (event: FormEvent) => void;
   validateConfig: () => Promise<void>; switchConfig: () => Promise<void>;
+  onHostsImported: () => Promise<void>;
 }) {
+  const [prefs, setPrefs] = useState<AppPreferences>({ closeToTray: true, autoLaunch: false });
+  const [prefsMessage, setPrefsMessage] = useState("");
+  const [importCandidates, setImportCandidates] = useState<SshConfigHostCandidate[]>([]);
+  const [toolsMessage, setToolsMessage] = useState("");
+  const [toolsBusy, setToolsBusy] = useState(false);
+
+  useEffect(() => {
+    void invoke<AppPreferences>("get_app_preferences")
+      .then((loaded) => { if (loaded) setPrefs(loaded); })
+      .catch(() => { /* 测试或受限环境下保持默认值 */ });
+  }, []);
+
+  const updateAppPref = async (patch: Partial<AppPreferences>) => {
+    const next = { ...prefs, ...patch };
+    setPrefs(next);
+    setPrefsMessage("");
+    try {
+      const saved = await invoke<AppPreferences>("save_app_preferences", { prefs: next });
+      if (saved) setPrefs(saved);
+      setPrefsMessage("桌面运行偏好已保存");
+    } catch (err) {
+      setPrefsMessage(`保存桌面偏好失败：${String(err)}`);
+    }
+  };
+
+  const scanSshConfig = async () => {
+    setToolsBusy(true);
+    setToolsMessage("");
+    try {
+      const list = await invoke<SshConfigHostCandidate[]>("import_ssh_config_hosts");
+      setImportCandidates(list);
+      setToolsMessage(list.length ? `已从 ~/.ssh/config 发现 ${list.length} 台主机，可点击单条导入` : "~/.ssh/config 中没有可导入的主机条目");
+    } catch (err) {
+      setToolsMessage(String(err));
+    } finally {
+      setToolsBusy(false);
+    }
+  };
+
+  const importOneHost = async (item: SshConfigHostCandidate) => {
+    setToolsBusy(true);
+    try {
+      await invoke("create_host", {
+        input: {
+          name: item.name,
+          hostname: item.hostname,
+          port: item.port,
+          username: item.username,
+          authType: item.privateKey ? "private_key" : "ssh_agent",
+          privateKey: item.privateKey ?? null,
+          password: null,
+          jumpHostId: null,
+          proxyCommand: null,
+          identitiesOnly: true,
+          certificateFile: null,
+          compression: false,
+          customOptions: null,
+          enabled: true,
+        },
+      });
+      setImportCandidates((list) => list.filter((entry) => entry.name !== item.name));
+      setToolsMessage(`已导入主机：${item.name}`);
+      await onHostsImported();
+    } catch (err) {
+      setToolsMessage(`导入 ${item.name} 失败：${String(err)}`);
+    } finally {
+      setToolsBusy(false);
+    }
+  };
+
+  const exportSanitized = async () => {
+    setToolsBusy(true);
+    setToolsMessage("");
+    try {
+      const json = await invoke<string>("export_sanitized_config");
+      try {
+        await navigator.clipboard.writeText(json);
+        setToolsMessage("已复制脱敏配置 JSON 到剪贴板（已移除所有加密密码字段，可安全迁移备份）");
+      } catch {
+        const blob = new Blob([json], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "ssh-forward-config-sanitized.json";
+        link.click();
+        URL.revokeObjectURL(url);
+        setToolsMessage("已下载脱敏配置文件 ssh-forward-config-sanitized.json");
+      }
+    } catch (err) {
+      setToolsMessage(`导出脱敏配置失败：${String(err)}`);
+    } finally {
+      setToolsBusy(false);
+    }
+  };
+
   return <Modal title="全局网络与连接保活设置" close={close}><form onSubmit={save}>
     <Field label="配置文件路径" value={configPath} set={setConfigPath} disabled={configBusy} />
     <small className="field-hint">切换配置前必须停止所有 Tunnel；成功切换后下次启动会继续使用该路径。
       修改路径后需点击“切换配置”；“保存全局设置”只保存下方网络参数。</small>
     <div className="form-actions"><button type="button" disabled={configBusy}
       onClick={() => void validateConfig()}>校验配置</button>
-      <button type="button" disabled={configBusy} onClick={() => void switchConfig()}>切换配置</button></div>
+      <button type="button" disabled={configBusy} onClick={() => void switchConfig()}>切换配置</button>
+      <button type="button" disabled={toolsBusy} onClick={() => void scanSshConfig()}>从 ~/.ssh/config 导入</button>
+      <button type="button" disabled={toolsBusy} onClick={() => void exportSanitized()}>导出脱敏配置</button>
+    </div>
     {configMessage && <p className="field-hint" role="status">{configMessage}</p>}
+    {toolsMessage && <p className="field-hint" role="status">{toolsMessage}</p>}
+    {importCandidates.length > 0 && <div className="ssh-import-list">
+      {importCandidates.map((item) => <div className="ssh-import-item" key={item.name}>
+        <span><strong>{item.name}</strong> ({item.username}@{item.hostname}:{item.port})</span>
+        <button type="button" className="btn-sm" disabled={toolsBusy}
+          onClick={() => void importOneHost(item)}>导入</button>
+      </div>)}
+    </div>}
+    <div className="pair-checks" style={{ margin: "8px 0 12px" }}>
+      <label className="check"><input type="checkbox" checked={prefs.closeToTray}
+        onChange={(event) => void updateAppPref({ closeToTray: event.target.checked })} />
+        关闭窗口时最小化到系统托盘（保持后台转发不断开）</label>
+      <label className="check"><input type="checkbox" checked={prefs.autoLaunch}
+        onChange={(event) => void updateAppPref({ autoLaunch: event.target.checked })} />
+        开机自动启动（静默驻留系统托盘）</label>
+    </div>
+    {prefsMessage && <p className="field-hint" role="status">{prefsMessage}</p>}
     <div className="pair"><Field label="心跳探针周期 (ServerAliveInterval，秒)" type="number"
       min={0} max={65535} step={1} value={form.serverAliveIntervalSeconds}
       set={(value) => update({ serverAliveIntervalSeconds: Number(value) })} />

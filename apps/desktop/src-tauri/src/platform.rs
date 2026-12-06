@@ -25,9 +25,16 @@ use windows_sys::Win32::{
 
 const BROWSER_URL_SCHEMES: [&str; 2] = ["http", "https"];
 
+fn default_close_to_tray() -> bool {
+    true
+}
+
 #[derive(Deserialize, Serialize)]
 struct Preferences {
+    #[serde(default)]
     config_path: String,
+    #[serde(default = "default_close_to_tray")]
+    close_to_tray: bool,
 }
 
 #[cfg(debug_assertions)]
@@ -52,24 +59,18 @@ fn preferences_path(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("无法定位应用配置目录：{error}"))
 }
 
-pub(crate) fn default_config_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let preferences = preferences_path(app)?;
-    let stored = fs::read_to_string(preferences)
-        .ok()
-        .and_then(|content| serde_json::from_str::<Preferences>(&content).ok())
-        .map(|preferences| PathBuf::from(preferences.config_path))
-        .filter(|path| !path.as_os_str().is_empty());
-    stored.map_or_else(|| fallback_config_path(app), Ok)
+fn read_preferences_file(app: &AppHandle) -> Option<Preferences> {
+    let preferences = preferences_path(app).ok()?;
+    let content = fs::read_to_string(preferences).ok()?;
+    serde_json::from_str::<Preferences>(&content).ok()
 }
 
-pub(crate) fn save_config_path(app: &AppHandle, path: &Path) -> Result<(), String> {
+fn write_preferences_file(app: &AppHandle, value: &Preferences) -> Result<(), String> {
     let preferences = preferences_path(app)?;
     let parent = preferences.parent().ok_or("应用偏好路径缺少父目录")?;
     fs::create_dir_all(parent).map_err(|error| format!("无法创建应用配置目录：{error}"))?;
-    let content = serde_json::to_vec_pretty(&Preferences {
-        config_path: path.display().to_string(),
-    })
-    .map_err(|error| format!("无法序列化应用偏好：{error}"))?;
+    let content =
+        serde_json::to_vec_pretty(value).map_err(|error| format!("无法序列化应用偏好：{error}"))?;
     let temporary = preferences.with_extension(format!("json.{}.tmp", std::process::id()));
     let result = (|| {
         let mut file = OpenOptions::new()
@@ -87,6 +88,43 @@ pub(crate) fn save_config_path(app: &AppHandle, path: &Path) -> Result<(), Strin
         let _ = fs::remove_file(temporary);
     }
     result
+}
+
+pub(crate) fn default_config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let stored = read_preferences_file(app)
+        .map(|preferences| PathBuf::from(preferences.config_path))
+        .filter(|path| !path.as_os_str().is_empty());
+    stored.map_or_else(|| fallback_config_path(app), Ok)
+}
+
+pub(crate) fn save_config_path(app: &AppHandle, path: &Path) -> Result<(), String> {
+    let close_to_tray = read_close_to_tray(app);
+    write_preferences_file(
+        app,
+        &Preferences {
+            config_path: path.display().to_string(),
+            close_to_tray,
+        },
+    )
+}
+
+pub(crate) fn read_close_to_tray(app: &AppHandle) -> bool {
+    read_preferences_file(app)
+        .map(|prefs| prefs.close_to_tray)
+        .unwrap_or(true)
+}
+
+pub(crate) fn save_close_to_tray(app: &AppHandle, close_to_tray: bool) -> Result<(), String> {
+    let config_path = read_preferences_file(app)
+        .map(|prefs| prefs.config_path)
+        .unwrap_or_default();
+    write_preferences_file(
+        app,
+        &Preferences {
+            config_path,
+            close_to_tray,
+        },
+    )
 }
 
 #[cfg(windows)]

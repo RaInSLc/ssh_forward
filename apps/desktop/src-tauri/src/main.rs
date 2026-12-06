@@ -1,7 +1,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod autostart;
 mod commands;
 mod diagnostics;
+mod host_tools;
 mod inputs;
 mod key_provisioning;
 mod key_provisioning_process;
@@ -11,6 +13,7 @@ mod retry;
 mod runtime;
 mod runtime_support;
 mod supervisor;
+mod tray;
 
 use std::{
     collections::VecDeque,
@@ -54,16 +57,31 @@ fn main() {
             };
             app.manage(state.clone());
             supervisor::start(&state).map_err(std::io::Error::other)?;
+            if let Err(error) = tray::setup_tray(app) {
+                eprintln!("tray setup skipped: {error}");
+            }
+            if std::env::args().any(|arg| arg == "--minimized")
+                && let Some(window) = app.get_webview_window("main")
+            {
+                let _ = window.hide();
+            }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if matches!(
-                event,
-                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
-            ) && let Some(state) = window.try_state::<AppState>()
-            {
-                cleanup_forwards(&state);
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if platform::read_close_to_tray(window.app_handle()) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else if let Some(state) = window.try_state::<AppState>() {
+                    cleanup_forwards(&state);
+                }
             }
+            tauri::WindowEvent::Destroyed => {
+                if let Some(state) = window.try_state::<AppState>() {
+                    cleanup_forwards(&state);
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
@@ -82,6 +100,11 @@ fn main() {
             commands::open_tunnel_in_browser,
             commands::stop_tunnel,
             commands::restart_app,
+            autostart::get_app_preferences,
+            autostart::save_app_preferences,
+            host_tools::test_host_connection,
+            host_tools::import_ssh_config_hosts,
+            host_tools::export_sanitized_config,
             commands::check_ssh_key_tools,
             commands::prepare_ssh_key,
             commands::deploy_host_public_key,

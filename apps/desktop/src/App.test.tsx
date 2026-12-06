@@ -186,14 +186,14 @@ describe("批量转发操作", () => {
     await within(hostList()).findByText(HOST_NAME);
     fireEvent.click(screen.getByLabelText("全选"));
     fireEvent.click(screen.getByRole("button", { name: "批量启动" }));
-    await screen.findByText(/正在并发启动（进行中 4 项）/);
+    await screen.findByText(/正在并发启动（进行中 3 项）/);
     expect(screen.getByText("已处理 0/5")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "取消剩余任务" }));
     expect((screen.getByRole("button", { name: "等待当前操作结束" }) as HTMLButtonElement).disabled).toBe(true);
     resolvers.forEach((finish) => finish());
-    await screen.findByText(/批量操作已取消：成功 4，跳过 0，失败 0，未执行 1/);
-    expect(screen.getByText("已处理 4/5")).toBeTruthy();
-    expect(invoke.mock.calls.filter(([command]) => command === "start_tunnel")).toHaveLength(4);
+    await screen.findByText(/批量操作已取消：成功 3，跳过 0，失败 0，未执行 2/);
+    expect(screen.getByText("已处理 3/5")).toBeTruthy();
+    expect(invoke.mock.calls.filter(([command]) => command === "start_tunnel")).toHaveLength(3);
   });
 
   it("失败重试独立于当前选择，读取新快照并仅重试原操作失败项", async () => {

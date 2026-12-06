@@ -7,12 +7,14 @@ import { newHost, newSettings, newTunnel, settingsFromSnapshot, storedAdvancedMo
 import type { AuthType, Host, HostForm, SettingsForm, Snapshot, Theme, Tunnel,
   TunnelForm, ViewMode } from "./types";
 import { groupTunnels } from "./tunnelPresentation";
-import { loadTunnelUsage, recordTunnelUsage, saveSortMode, sortTunnelGroups, sortTunnels,
-  storedSortMode, type SortMode, type TunnelUsageMap } from "./tunnelUsage";
+import { filterTunnels, loadPinnedIds, loadTunnelUsage, recordTunnelUsage, saveSortMode,
+  sortTunnelGroups, sortTunnels, storedSortMode, togglePinnedId, type SortMode,
+  type StatusFilter, type TunnelUsageMap } from "./tunnelUsage";
 import { listenAddressesConflict } from "./listenAddresses";
 import { useBatchActions } from "./hooks/useBatchActions";
 import { Sidebar, WorkspaceHeader } from "./components/AppChrome";
 import { BatchToolbar } from "./components/BatchToolbar";
+import { FilterBar } from "./components/FilterBar";
 import { TunnelList } from "./components/TunnelList";
 import { HostFormModal } from "./components/forms/HostFormModal";
 import { TunnelFormModal } from "./components/forms/TunnelFormModal";
@@ -51,6 +53,9 @@ export default function App() {
   const [groupByHost, setGroupByHost] = useState(storedGroupByHost);
   const [sortMode, setSortMode] = useState<SortMode>(storedSortMode);
   const [usage, setUsage] = useState<TunnelUsageMap>(loadTunnelUsage);
+  const [pinnedIds, setPinnedIds] = useState<string[]>(loadPinnedIds);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<{ tunnel: string; text: string } | null>(null);
@@ -78,10 +83,12 @@ export default function App() {
   const hosts = snapshot?.config.hosts ?? [];
   const tunnels = snapshot?.config.tunnels ?? [];
   const statuses = snapshot?.statuses ?? {};
-  const sortedTunnels = sortTunnels(tunnels, statuses, usage, sortMode);
-  const hostGroups = sortTunnelGroups(groupTunnels(hosts, tunnels), statuses, usage, sortMode);
+  const filteredTunnels = filterTunnels(tunnels, hosts, statuses, searchQuery, statusFilter);
+  const sortedTunnels = sortTunnels(filteredTunnels, statuses, usage, sortMode, pinnedIds);
+  const hostGroups = sortTunnelGroups(groupTunnels(hosts, filteredTunnels), statuses, usage, sortMode, pinnedIds);
   const displayedGroups = groupByHost ? hostGroups : [{ key: "__flat__", name: "", caption: "", tunnels: sortedTunnels }];
   const markTunnelsUsed = (ids: string[]) => setUsage((current) => recordTunnelUsage(current, ids));
+  const togglePinned = (id: string) => setPinnedIds((current) => togglePinnedId(current, id));
 
   const loadData = () => {
     if (snapshotInFlight.current) {
@@ -123,7 +130,19 @@ export default function App() {
     }, 1500);
     const visible = () => { if (document.visibilityState === "visible") void loadData(); };
     document.addEventListener("visibilitychange", visible);
-    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
+    const silentUpdate = window.setTimeout(() => {
+      void Promise.resolve(check()).then((update) => {
+        if (update?.available) {
+          setUpdateAvailable(update);
+          setUpdateMessage(`发现新版本 v${update.version}`);
+        }
+      }).catch(() => { /* 静默检查失败不打扰用户 */ });
+    }, 5000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(silentUpdate);
+      document.removeEventListener("visibilitychange", visible);
+    };
   }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -376,7 +395,7 @@ export default function App() {
 
   return <main><Sidebar hosts={hosts} advancedMode={advancedMode} notice={notice} supervisor={snapshot?.supervisor}
     scheduler={snapshot?.scheduler} path={snapshot?.path}
-    version={appVersion} openHost={openHost} openSettings={() => { settingsDirty.current = false;
+    version={appVersion} hasUpdate={Boolean(updateAvailable)} openHost={openHost} openSettings={() => { settingsDirty.current = false;
       if (snapshot) { setSettingsForm(settingsFromSnapshot(snapshot.config.settings)); setConfigPath(snapshot.path); }
       setConfigMessage(""); setPanel("settings"); }}
     openAbout={() => setAboutOpen(true)} />
@@ -387,13 +406,18 @@ export default function App() {
       toggleSort={() => { const next: SortMode = sortMode === "frequent" ? "config" : "frequent"; setSortMode(next); saveSortMode(next); }}
       toggleTheme={() => setTheme(theme === "light" ? "dark" : "light")} openTunnel={() => void openTunnel()} />
       <p className="operation-notice" role="log" aria-live="polite">{notice}</p>
+      <FilterBar tunnels={tunnels} statuses={statuses} query={searchQuery} setQuery={setSearchQuery}
+        statusFilter={statusFilter} setStatusFilter={setStatusFilter} />
       <BatchToolbar tunnels={sortedTunnels} groups={hostGroups} selectedIds={batch.selectedIds} setSelectedIds={batch.setSelectedIds}
         busy={batch.busy} cancelRequested={batch.cancelRequested} progress={batch.progress} retry={batch.retry}
         result={batch.result} run={batch.run} requestCancel={batch.requestCancel} />
-      <TunnelList hosts={hosts} tunnels={sortedTunnels} statuses={statuses} groups={displayedGroups} groupByHost={groupByHost}
+      <TunnelList hosts={hosts} tunnels={tunnels} statuses={statuses} groups={displayedGroups} groupByHost={groupByHost}
         collapsedGroups={collapsedGroups} viewMode={viewMode} advancedMode={advancedMode} selectedIds={batch.selectedIds}
-        batchBusy={batch.busy} copiedId={copiedId} toggleGroup={(key) => setCollapsedGroups((items) => items.includes(key) ? items.filter((item) => item !== key) : [...items, key])}
-        toggleSelected={toggleSelected} setSelectedIds={batch.setSelectedIds} copy={copy} action={action} edit={(tunnel) => void openTunnel(tunnel)} duplicate={duplicateTunnel}
+        pinnedIds={pinnedIds} batchBusy={batch.busy} copiedId={copiedId}
+        hasActiveFilter={Boolean(searchQuery.trim() || statusFilter !== "all")}
+        toggleGroup={(key) => setCollapsedGroups((items) => items.includes(key) ? items.filter((item) => item !== key) : [...items, key])}
+        toggleSelected={toggleSelected} togglePinned={togglePinned} setSelectedIds={batch.setSelectedIds}
+        runGroup={batch.run} copy={copy} action={action} edit={(tunnel) => void openTunnel(tunnel)} duplicate={duplicateTunnel}
         remove={removeTunnel} diagnostics={showDiagnostics} editHost={openHost} />
     </section>
     {panel === "host" && <HostFormModal editing={hostEditing} form={hostForm} setForm={setHostForm} hosts={hosts}
@@ -416,7 +440,7 @@ export default function App() {
       configPath={configPath} setConfigPath={(path) => { ++configRequestId.current; setConfigPath(path); setConfigMessage(""); }}
       configMessage={configMessage} configBusy={configBusy}
       knownHostsPath={snapshot?.knownHostsPath} validateConfig={validateConfigPath} switchConfig={switchConfigPath}
-      error={formError} close={closePanel} save={saveSettings} />}
+      onHostsImported={loadData} error={formError} close={closePanel} save={saveSettings} />}
     {diagnostics && <DiagnosticsModal diagnostics={diagnostics} loading={loadingDiagnostics}
       copied={copiedId === `diag-${diagnostics.tunnel}`} close={closeDiagnostics}
       copy={() => void copy(diagnostics.text, `diag-${diagnostics.tunnel}`)} />}

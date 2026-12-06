@@ -9,14 +9,13 @@ use std::{
     time::Instant,
 };
 
-use serde::Serialize;
 use ssh_forward_ssh::OpenSshForward;
 
 const STABLE_CONNECTION_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(crate) use crate::runtime_support::{
-    ForwardControl, cleanup_forwards, describe_exit, retry_message, status, statuses_by_name,
-    wait_until_ready,
+    ForwardControl, SupervisorHealth, TunnelStatus, cleanup_forwards, describe_exit, now_unix_ms,
+    retry_message, running_status, status, statuses_by_name, wait_until_ready,
 };
 
 pub(crate) struct StartTicket {
@@ -45,13 +44,6 @@ pub(crate) struct AppState {
     pub(crate) supervisor_health: Arc<Mutex<SupervisorHealth>>,
 }
 
-#[derive(Clone, Serialize, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SupervisorHealth {
-    pub(crate) state: String,
-    pub(crate) message: Option<String>,
-}
-
 pub(crate) struct RuntimeStore<F> {
     entries: HashMap<String, RuntimeEntry<F>>,
     next_generation: u64,
@@ -60,6 +52,7 @@ pub(crate) struct RuntimeStore<F> {
 struct RuntimeEntry<F> {
     desired: bool,
     attempt: u32,
+    reconnect_count: u32,
     open_on_ready: bool,
     phase: RuntimePhase<F>,
 }
@@ -72,6 +65,7 @@ enum RuntimePhase<F> {
     Running {
         forward: Option<F>,
         since: Instant,
+        started_at_ms: u64,
     },
     Stopping,
     Reconnecting {
@@ -86,15 +80,6 @@ enum RuntimePhase<F> {
     },
     Stopped(Option<String>),
     Error(String),
-}
-
-#[derive(Clone, Serialize, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct TunnelStatus {
-    pub(crate) state: String,
-    pub(crate) message: Option<String>,
-    /// 统一异常弹窗分类：仅 reconnecting / paused 状态携带。
-    pub(crate) alert_kind: Option<String>,
 }
 
 impl<F> RuntimeStore<F> {
@@ -112,6 +97,7 @@ impl<F> RuntimeStore<F> {
             .or_insert_with(|| RuntimeEntry {
                 desired,
                 attempt: 0,
+                reconnect_count: 0,
                 open_on_ready: false,
                 phase: RuntimePhase::Stopped(None),
             });
@@ -126,6 +112,7 @@ impl<F> RuntimeStore<F> {
             ) {
                 entry.phase = RuntimePhase::Stopped(None);
                 entry.attempt = 0;
+                entry.reconnect_count = 0;
             }
         }
     }
@@ -145,6 +132,7 @@ impl<F> RuntimeStore<F> {
             .or_insert_with(|| RuntimeEntry {
                 desired: true,
                 attempt: 0,
+                reconnect_count: 0,
                 open_on_ready: request_open,
                 phase: RuntimePhase::Stopped(None),
             });
@@ -155,6 +143,7 @@ impl<F> RuntimeStore<F> {
             )
         {
             entry.attempt = 0;
+            entry.reconnect_count = 0;
         }
         entry.open_on_ready |= request_open;
         if !entry.desired
@@ -196,6 +185,7 @@ impl<F> RuntimeStore<F> {
             entry.phase = RuntimePhase::Running {
                 forward: Some(forward),
                 since: now,
+                started_at_ms: now_unix_ms(),
             };
             let open_browser = entry.open_on_ready;
             entry.open_on_ready = false;
@@ -244,6 +234,7 @@ impl<F> RuntimeStore<F> {
             .or_insert_with(|| RuntimeEntry {
                 desired: true,
                 attempt: 0,
+                reconnect_count: 0,
                 open_on_ready: false,
                 phase: RuntimePhase::Stopped(None),
             });
@@ -296,9 +287,13 @@ impl<F> RuntimeStore<F> {
         }
         match result {
             Ok(true) => {
-                let since = match entry.phase {
-                    RuntimePhase::Running { since, .. } => since,
-                    _ => now,
+                let (since, started_at_ms) = match entry.phase {
+                    RuntimePhase::Running {
+                        since,
+                        started_at_ms,
+                        ..
+                    } => (since, started_at_ms),
+                    _ => (now, now_unix_ms()),
                 };
                 if now.saturating_duration_since(since) >= STABLE_CONNECTION_WINDOW {
                     entry.attempt = 0;
@@ -306,6 +301,7 @@ impl<F> RuntimeStore<F> {
                 entry.phase = RuntimePhase::Running {
                     forward: Some(forward),
                     since,
+                    started_at_ms,
                 };
                 None
             }
@@ -352,11 +348,13 @@ impl<F> RuntimeStore<F> {
             .or_insert_with(|| RuntimeEntry {
                 desired: false,
                 attempt: 0,
+                reconnect_count: 0,
                 open_on_ready: false,
                 phase: RuntimePhase::Stopped(None),
             });
         entry.desired = false;
         entry.attempt = 0;
+        entry.reconnect_count = 0;
         entry.open_on_ready = false;
         entry.phase = RuntimePhase::Stopped(error);
     }
@@ -364,7 +362,9 @@ impl<F> RuntimeStore<F> {
     pub(crate) fn status(&self, id: &str) -> Option<TunnelStatus> {
         self.entries.get(id).map(|entry| match &entry.phase {
             RuntimePhase::Starting { .. } => status("starting", None, None),
-            RuntimePhase::Running { .. } => status("running", None, None),
+            RuntimePhase::Running { started_at_ms, .. } => {
+                running_status(*started_at_ms, entry.reconnect_count)
+            }
             RuntimePhase::Stopping => status("stopping", None, None),
             RuntimePhase::Reconnecting { due, reason, alert } => status(
                 "reconnecting",
@@ -465,6 +465,7 @@ fn schedule_or_error<F>(
                 alert,
             };
         } else {
+            entry.reconnect_count = entry.reconnect_count.saturating_add(1);
             entry.phase = RuntimePhase::Reconnecting {
                 due: now + crate::retry::retry_delay(id, entry.attempt),
                 reason: error,

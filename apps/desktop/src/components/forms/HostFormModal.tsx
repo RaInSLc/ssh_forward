@@ -1,4 +1,5 @@
-import type { FormEvent } from "react";
+import { useState, type FormEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import type { AuthType, Host, HostForm } from "../../types";
 import { Field, Modal } from "../Modal";
 
@@ -11,7 +12,45 @@ export function HostFormModal({ editing, form, setForm, hosts, advancedMode,
   save: (event: FormEvent) => void; remove: (name: string) => Promise<void>;
   configureKey?: () => void;
 }) {
-  const patch = (value: Partial<HostForm>) => setForm({ ...form, ...value });
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const patch = (value: Partial<HostForm>) => {
+    setTestResult(null);
+    setForm({ ...form, ...value });
+  };
+  const testConnection = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const original = editing ? hosts.find((item) => item.name === editing) : undefined;
+      const options = form.customOptionsText.split("\n").map((item) => item.trim()).filter(Boolean);
+      const input = {
+        name: form.name || form.hostname,
+        hostname: form.hostname,
+        port: Number(form.port),
+        username: form.username,
+        authType: form.authType,
+        password: form.password || null,
+        privateKey: form.privateKey || null,
+        jumpHostId: advancedMode ? form.jumpHostId || null : original?.jump_host_id ?? null,
+        proxyCommand: advancedMode ? form.proxyCommand || null : original?.proxy_command ?? null,
+        identitiesOnly: advancedMode ? form.identitiesOnly : original?.identities_only ?? true,
+        certificateFile: advancedMode ? form.certificateFile || null : original?.certificate_file ?? null,
+        compression: advancedMode ? form.compression : original?.compression ?? false,
+        customOptions: advancedMode ? (options.length ? options : null) : original?.custom_options?.length ? original.custom_options : null,
+        enabled: form.enabled,
+      };
+      const message = await invoke<string>("test_host_connection", {
+        input,
+        originalName: editing,
+      });
+      setTestResult({ ok: true, text: message });
+    } catch (err) {
+      setTestResult({ ok: false, text: String(err) });
+    } finally {
+      setTesting(false);
+    }
+  };
   return <Modal title={editing ? "编辑服务器" : "添加服务器"} close={close}>
     <form onSubmit={save}>
       <Field label="名称 (用于区分识别)" value={form.name} set={(name) => patch({ name })} />
@@ -67,9 +106,12 @@ export function HostFormModal({ editing, form, setForm, hosts, advancedMode,
             onChange={(event) => patch({ customOptionsText: event.target.value })} /></label>
         </div>}
       </div>}
+      {testResult && <p className={testResult.ok ? "field-hint" : "form-error"} role="status">{testResult.text}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="form-actions">{editing && <button type="button" className="danger"
         onClick={() => void remove(editing)}>删除服务器</button>}
+        <button type="button" disabled={testing || !form.hostname.trim() || !form.username.trim()}
+          onClick={() => void testConnection()}>{testing ? "测试中..." : "测试连接"}</button>
         {editing && configureKey && <button type="button" onClick={configureKey}>配置密钥登录</button>}
         <button className="primary submit" style={{ marginLeft: editing ? "0" : "auto" }}>保存服务器</button>
       </div>

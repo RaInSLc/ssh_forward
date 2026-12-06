@@ -19,7 +19,7 @@ serde_json.workspace = true
 ssh-forward-config = { path = "../../../crates/ssh-forward-config" }
 ssh-forward-core = { path = "../../../crates/ssh-forward-core" }
 ssh-forward-ssh = { path = "../../../crates/ssh-forward-ssh" }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 

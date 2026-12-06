@@ -3,13 +3,35 @@ use std::{
     net::{TcpStream, ToSocketAddrs},
     sync::atomic::Ordering,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ssh_forward_config::{Config, Tunnel, TunnelType};
 use ssh_forward_ssh::OpenSshForward;
 
-use crate::runtime::{AppState, RuntimeStore, StartTicket, TunnelStatus};
+use serde::Serialize;
+
+#[derive(Clone, Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SupervisorHealth {
+    pub(crate) state: String,
+    pub(crate) message: Option<String>,
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TunnelStatus {
+    pub(crate) state: String,
+    pub(crate) message: Option<String>,
+    /// 统一异常弹窗分类：仅 reconnecting / paused 状态携带。
+    pub(crate) alert_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) started_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reconnect_count: Option<u32>,
+}
+
+use crate::runtime::{AppState, RuntimeStore, StartTicket};
 
 pub(crate) trait ForwardControl {
     fn running(&mut self) -> Result<bool, String>;
@@ -158,6 +180,13 @@ pub(crate) fn retry_message(reason: &str, due: Instant) -> String {
     format!("{reason}\n约 {seconds} 秒后重试")
 }
 
+pub(crate) fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub(crate) fn status(
     state: &str,
     message: Option<String>,
@@ -167,6 +196,18 @@ pub(crate) fn status(
         state: state.into(),
         message,
         alert_kind,
+        started_at_ms: None,
+        reconnect_count: None,
+    }
+}
+
+pub(crate) fn running_status(started_at_ms: u64, reconnect_count: u32) -> TunnelStatus {
+    TunnelStatus {
+        state: "running".into(),
+        message: None,
+        alert_kind: None,
+        started_at_ms: Some(started_at_ms),
+        reconnect_count: (reconnect_count > 0).then_some(reconnect_count),
     }
 }
 

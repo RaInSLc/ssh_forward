@@ -1,8 +1,9 @@
 import type { Host, Theme, ViewMode } from "../types";
 import type { SortMode } from "../tunnelUsage";
 
-export function Sidebar({ hosts, advancedMode, supervisor, scheduler, path, version, openHost, openSettings, openAbout }: {
-  hosts: Host[]; advancedMode: boolean; notice: string; path?: string; version: string;
+export function Sidebar({ hosts, advancedMode, supervisor, scheduler, path, version, hasUpdate,
+  openHost, openSettings, openAbout }: {
+  hosts: Host[]; advancedMode: boolean; notice: string; path?: string; version: string; hasUpdate?: boolean;
   supervisor?: { state: "running" | "stopped" | "failed"; message?: string };
   scheduler?: { active: number; pending: number; limit: number };
   openHost: (host?: Host) => void; openSettings: () => void; openAbout: () => void;
@@ -27,7 +28,9 @@ export function Sidebar({ hosts, advancedMode, supervisor, scheduler, path, vers
       {scheduler && (scheduler.active > 0 || scheduler.pending > 0) &&
         <span>自动任务：活跃 {scheduler.active}/{scheduler.limit} · 等待 {scheduler.pending}</span>}
       <span className="config-path" title={path}>配置文件：{path ?? "加载中..."}</span>
-      <button className="about-link" onClick={openAbout}>关于 SSH Forward v{version}</button>
+      <button className="about-link" onClick={openAbout}>关于 SSH Forward v{version}
+        {hasUpdate && <span className="update-dot-badge">有新版本</span>}
+      </button>
     </footer>
   </aside>;
 }

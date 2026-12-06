@@ -55,7 +55,26 @@ export type Settings = {
 
 export type AlertKind = "remoteServiceDown" | "sshUnreachable" | "networkError";
 
-export type Status = { state: TunnelState; message?: string; alertKind?: AlertKind };
+export type Status = {
+  state: TunnelState;
+  message?: string;
+  alertKind?: AlertKind;
+  startedAtMs?: number;
+  reconnectCount?: number;
+};
+
+export type AppPreferences = {
+  closeToTray: boolean;
+  autoLaunch: boolean;
+};
+
+export type SshConfigHostCandidate = {
+  name: string;
+  hostname: string;
+  port: number;
+  username: string;
+  privateKey?: string;
+};
 
 export type Snapshot = {
   path: string;

@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  filterTunnels,
+  formatUptime,
+  loadPinnedIds,
   loadTunnelUsage,
   recordTunnelUsage,
   saveSortMode,
   sortTunnelGroups,
   sortTunnels,
   storedSortMode,
+  togglePinnedId,
 } from "./tunnelUsage";
-import type { Status, Tunnel, TunnelGroup } from "./types";
+import type { Host, Status, Tunnel, TunnelGroup } from "./types";
 
 function makeTunnel(id: string, name: string, hostId: string, extra: Partial<Tunnel> = {}): Tunnel {
   return {
@@ -81,6 +85,24 @@ describe("tunnelUsage 与常用优先排序", () => {
     const sorted = sortTunnelGroups(groups, {}, usage, "frequent");
     expect(sorted.map((group) => group.key)).toEqual(["h2", "h1", "__orphan__"]);
     expect(sorted[0].tunnels.map((item) => item.id)).toEqual(["b2", "b1"]);
+  });
+
+  it("支持手动置顶、搜索与状态过滤以及运行时长格式化", () => {
+    const pinned = togglePinnedId([], "t1");
+    expect(loadPinnedIds()).toEqual(["t1"]);
+    const t1 = makeTunnel("t1", "rare-pinned", "h1", { local: { host: "127.0.0.1", port: 8010 } });
+    const t2 = makeTunnel("t2", "hot", "h1", { local: { host: "127.0.0.1", port: 9090 } });
+    const usage = { t2: { count: 20, lastUsedAt: 9999 } };
+    expect(sortTunnels([t2, t1], {}, usage, "frequent", pinned).map((t) => t.id)).toEqual(["t1", "t2"]);
+
+    const hosts: Host[] = [{
+      id: "h1", name: "70-rainsc", hostname: "10.0.0.70", port: 22, username: "u",
+      auth: { type: "ssh_agent" }, enabled: true,
+    }];
+    const statuses: Record<string, Status> = { hot: { state: "running" } };
+    expect(filterTunnels([t1, t2], hosts, statuses, "8010", "all").map((t) => t.id)).toEqual(["t1"]);
+    expect(filterTunnels([t1, t2], hosts, statuses, "", "running").map((t) => t.id)).toEqual(["t2"]);
+    expect(formatUptime(Date.now() - 125_000)).toBe("已运行 2 分钟");
   });
 });
 
