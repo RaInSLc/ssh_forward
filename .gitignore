@@ -22,8 +22,12 @@ apps/desktop/dist/
 /报告/
 报告/ai_codes/
 报告/ai_docs/
+.agents/
 .workbuddy/
 .workbuddy-ai/
+.agents/
+docs/
+scripts/
 
 .opencode/
 AGENTS.md

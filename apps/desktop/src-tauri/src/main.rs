@@ -81,6 +81,7 @@ fn main() {
             commands::get_tunnel_diagnostics,
             commands::open_tunnel_in_browser,
             commands::stop_tunnel,
+            commands::restart_app,
             commands::check_ssh_key_tools,
             commands::prepare_ssh_key,
             commands::deploy_host_public_key,

@@ -359,8 +359,12 @@ export default function App() {
         if (event.event === "Started") length = event.data.contentLength ?? 0;
         if (event.event === "Progress") { downloaded += event.data.chunkLength; if (length) setUpdateProgress(Math.round(downloaded / length * 100)); }
         if (event.event === "Finished") setUpdateProgress(100);
-      }); setUpdateDownloaded(true); setUpdateMessage("更新已安装完成，请重启应用生效。");
+      }); setUpdateDownloaded(true); setUpdateMessage("更新已安装完成，点击下方按钮立即重启生效。");
     } catch (error) { setUpdateMessage(`更新失败: ${String(error)}`); setUpdateProgress(null); }
+  };
+  const restartApp = async () => {
+    try { setUpdateMessage("正在重启应用..."); await invoke("restart_app"); }
+    catch (error) { setUpdateMessage(`重启失败: ${String(error)}`); }
   };
 
   const conflict = tunnelForm.kind === "remote" ? undefined : tunnels.find((item) =>
@@ -417,7 +421,8 @@ export default function App() {
       copied={copiedId === `diag-${diagnostics.tunnel}`} close={closeDiagnostics}
       copy={() => void copy(diagnostics.text, `diag-${diagnostics.tunnel}`)} />}
     {aboutOpen && <AboutModal version={appVersion} update={updateAvailable} checking={checkingUpdate} progress={updateProgress}
-      downloaded={updateDownloaded} message={updateMessage} close={() => setAboutOpen(false)} checkUpdate={checkForUpdates} install={installUpdate} />}
+      downloaded={updateDownloaded} message={updateMessage} close={() => setAboutOpen(false)}
+      checkUpdate={checkForUpdates} install={installUpdate} restart={restartApp} />}
     {alerts.length > 0 && <AlertModal alerts={alerts} statuses={statuses}
       close={() => setAlerts([])}
       diagnostics={(tunnel) => { setAlerts([]); void showDiagnostics(tunnel); }} />}

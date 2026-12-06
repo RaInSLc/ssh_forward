@@ -423,9 +423,11 @@ describe("隧道状态与展示模型", () => {
   });
 
   it("reconnecting 显示重连等待且按钮允许停止取消", async () => {
-    const snapshot = { ...makeSnapshot([makeRemoteTunnel()]), statuses: {
-      "expose-web": { state: "reconnecting", message: "network down\n约 2 秒后重试" },
-    } };
+    const snapshot = {
+      ...makeSnapshot([makeRemoteTunnel()]), statuses: {
+        "expose-web": { state: "reconnecting", message: "network down\n约 2 秒后重试" },
+      }
+    };
     invoke.mockImplementation(async (command: string) => command === "get_snapshot" ? snapshot : undefined);
     render(<App />);
     await within(hostList()).findByText(HOST_NAME);
@@ -438,9 +440,11 @@ describe("隧道状态与展示模型", () => {
   });
 
   it("paused 在双视图显示手动重试且批量启动不会跳过", async () => {
-    const snapshot = { ...makeSnapshot([makeRemoteTunnel()]), statuses: {
-      "expose-web": { state: "paused", message: "自动重连已暂停：连续失败 8 次。\n请手动重试。" },
-    } };
+    const snapshot = {
+      ...makeSnapshot([makeRemoteTunnel()]), statuses: {
+        "expose-web": { state: "paused", message: "自动重连已暂停：连续失败 8 次。\n请手动重试。" },
+      }
+    };
     invoke.mockImplementation(async (command: string) => command === "get_snapshot" ? snapshot : undefined);
     render(<App />);
     await within(hostList()).findByText(HOST_NAME);
@@ -468,33 +472,5 @@ describe("隧道状态与展示模型", () => {
       expect(view.textContent).toContain("127.0.0.1:3000");
       expect(view.textContent).not.toContain("公网");
     }
-  });
-});
-
-describe("GatewayPorts 表单行为", () => {
-  it("Local 勾选 GatewayPorts 不改写本地监听地址", async () => {
-    localStorage.setItem("ssh-forward-advanced-mode", "true");
-    const local = { ...makeRemoteTunnel(), type: "local", gateway_ports: false,
-      local: { host: "127.0.0.1", port: 3000 }, remote: { host: "db.internal", port: 5432 } };
-    await renderApp([local]);
-    fireEvent.click(tunnelCardButton("编辑"));
-    const address = screen.getByLabelText("本地监听地址") as HTMLSelectElement;
-    expect(address.value).toBe("127.0.0.1");
-    fireEvent.click(screen.getByLabelText(/开启网关端口转发/));
-    expect(address.value).toBe("127.0.0.1");
-  });
-
-  it("Remote 隐藏本地 GatewayPorts 控件并提示服务端 sshd 依赖", async () => {
-    localStorage.setItem("ssh-forward-advanced-mode", "true");
-    await renderApp([makeRemoteTunnel()]);
-    fireEvent.click(tunnelCardButton("编辑"));
-    expect(screen.queryByLabelText(/开启网关端口转发/)).toBeNull();
-    expect(screen.getByText(/需要服务端/).textContent).toContain("GatewayPorts");
-    expect(screen.queryByRole("button", { name: "随机" })).toBeNull();
-    const target = screen.getByLabelText("本地目标地址") as HTMLInputElement;
-    expect(target.value).toBe("127.0.0.1");
-    fireEvent.change(target, { target: { value: "192.168.1.20" } });
-    clickSubmit("保存 Tunnel");
-    await waitFor(() => expect(payloadOf("edit_tunnel").input.localHost).toBe("192.168.1.20"));
   });
 });

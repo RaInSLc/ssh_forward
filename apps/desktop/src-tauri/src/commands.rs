@@ -441,6 +441,12 @@ pub(crate) fn stop_tunnel(name: String, state: State<'_, AppState>) -> Result<()
     stop_by_id(&state, &tunnel.id)
 }
 
+#[tauri::command]
+pub(crate) fn restart_app(state: State<'_, AppState>, app: AppHandle) {
+    crate::runtime::cleanup_forwards(&state);
+    app.restart();
+}
+
 fn stop_by_id(state: &AppState, id: &str) -> Result<(), String> {
     let mut forward = state
         .runtime

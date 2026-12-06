@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.31] - 2026-12-06
+
+### Added
+- **在线更新一键自动重启**：新增后端 `restart_app` 命令（重启前自动优雅清理活跃 SSH 转发子进程），前端「关于 SSH Forward」弹窗在更新安装完成后提供「立即重启应用」按钮，无需手动退出重开。
+
+### Changed
+- **仓库跟踪卫生整理**：将本地 AI 工作区目录 `.agents/` 加入 `.gitignore`，并仅从 Git 索引清理历史跟踪（保留本地文件）。
+
 ## [0.1.30] - 2026-12-06
 
 ### Changed

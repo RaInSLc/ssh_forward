@@ -17,10 +17,10 @@ export function DiagnosticsModal({ diagnostics, loading, copied, close, copy }: 
 }
 
 export function AboutModal({ version, update, checking, progress, downloaded, message,
-  close, checkUpdate, install }: {
+  close, checkUpdate, install, restart }: {
   version: string; update: Update | null; checking: boolean; progress: number | null;
   downloaded: boolean; message: string; close: () => void; checkUpdate: () => Promise<void>;
-  install: () => Promise<void>;
+  install: () => Promise<void>; restart: () => Promise<void>;
 }) {
   return <Modal title="关于 SSH Forward" close={close}><div className="about">
     <p style={{ fontSize: "16px", fontWeight: "bold" }}>SSH Forward v{version}</p>
@@ -31,11 +31,13 @@ export function AboutModal({ version, update, checking, progress, downloaded, me
         style={{ width: `${progress}%` }}></div></div>}
       {update?.body && <p style={{ fontSize: "12px", marginTop: "6px", whiteSpace: "pre-wrap" }}>
         <strong>更新说明：</strong><br />{update.body}</p>}
-      <div className="update-actions">{update && !downloaded ? <button type="button" className="update-btn"
-        disabled={progress !== null} onClick={() => void install()}>
-        {progress !== null ? `下载中 ${progress}%` : "立即更新并安装"}</button> :
-        <button type="button" className="update-btn secondary" disabled={checking}
-          onClick={() => void checkUpdate()}>{checking ? "正在检查..." : "检查更新"}</button>}
+      <div className="update-actions">{downloaded ? <button type="button" className="update-btn"
+        onClick={() => void restart()}>立即重启应用</button> :
+        update ? <button type="button" className="update-btn"
+          disabled={progress !== null} onClick={() => void install()}>
+          {progress !== null ? `下载中 ${progress}%` : "立即更新并安装"}</button> :
+          <button type="button" className="update-btn secondary" disabled={checking}
+            onClick={() => void checkUpdate()}>{checking ? "正在检查..." : "检查更新"}</button>}
       </div>
     </div>
   </div></Modal>;
