@@ -167,6 +167,11 @@ pub struct Tunnel {
     pub auto_reconnect: bool,
     #[serde(default)]
     pub auto_open_browser: bool,
+    /// 在浏览器中打开本地转发时追加的路径或安全码。
+    ///
+    /// 可填相对路径、查询串，或完整 `http(s)://` URL；主机与端口始终使用本地监听地址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_path: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }

@@ -1,5 +1,6 @@
 import type { FormEvent } from "react";
 import type { Host, Tunnel, TunnelForm, TunnelType } from "../../types";
+import { browserPreviewUrl, isBrowserLoopbackHost, parseBrowserAccess } from "../../browserAccess";
 import { Field, Modal } from "../Modal";
 
 export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
@@ -12,6 +13,12 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
   const patch = (value: Partial<TunnelForm>) => setForm({ ...form, ...value });
   const remote = form.kind === "remote";
   const dynamic = form.kind === "dynamic";
+  const local = form.kind === "local";
+  const browserPreview = local && isBrowserLoopbackHost(form.localHost)
+    ? browserPreviewUrl(form.localHost, form.localPort, form.browserPath) : null;
+  const browserPathInvalid = local && form.browserPath.trim() !== ""
+    && parseBrowserAccess(form.browserPath) === null;
+  const browserHostUnsupported = local && !isBrowserLoopbackHost(form.localHost);
   const mode = (kind: TunnelType, title: string, detail: string) => <button type="button"
     className={`mode-btn ${form.kind === kind ? "active" : ""}`} onClick={() => patch({ kind })}>
     <strong>{title}</strong><small>{detail}</small></button>;
@@ -61,6 +68,21 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
       {remote && <div className="auth-hint-card"><p><strong>Remote 监听范围由 SSH 服务端决定：</strong></p>
         <p><code>0.0.0.0</code> 等非回环绑定需要服务端 <code>sshd</code> 允许 <code>GatewayPorts</code>；
           本控件不会改写本地目标地址。</p></div>}
+      {local && <div className="browser-access">
+        <Field label="访问路径 / 安全码（可选）" value={form.browserPath} required={false}
+          set={(browserPath) => patch({ browserPath })} />
+        <small className="field-hint">
+          留空则打开基础地址；可填相对路径（如 <code>0bf9b742cb</code>），
+          也可直接粘贴完整访问 URL，主机和端口会替换为本地监听。
+        </small>
+        {browserHostUnsupported && <small className="field-hint field-hint-warn">
+          当前本地监听地址不是回环地址，暂不支持用浏览器打开。
+        </small>}
+        {browserPathInvalid && <small className="field-hint field-hint-warn">
+          访问路径格式无效，仅支持 http/https 路径。
+        </small>}
+        {browserPreview && <small className="field-hint">打开地址预览：<code>{browserPreview}</code></small>}
+      </div>}
       {(!advancedMode || form.kind === "local") && <label className="check"><input type="checkbox"
         checked={form.autoOpenBrowser} onChange={(event) => patch({ autoOpenBrowser: event.target.checked })} />
         启动成功后自动打开系统默认浏览器</label>}
@@ -77,7 +99,7 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
             onChange={(event) => patch({ gatewayPorts: event.target.checked })} />
             开启网关端口转发 (-g / GatewayPorts，允许局域网设备连接本地监听端口)</label>}
           <label>自定义 OpenSSH 选项 (-o 参数，每行一条)<textarea rows={2}
-            value={form.customOptionsText} placeholder="ExitOnForwardFailure=yes"
+            value={form.customOptionsText} placeholder="AddressFamily=inet"
             onChange={(event) => patch({ customOptionsText: event.target.value })} /></label>
         </div>}
       </div>}

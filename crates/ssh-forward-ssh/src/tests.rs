@@ -54,6 +54,7 @@ fn sample_tunnel(host_id: &str) -> Tunnel {
         auto_start: false,
         auto_reconnect: true,
         auto_open_browser: false,
+        browser_path: None,
         enabled: true,
     }
 }
@@ -74,6 +75,10 @@ fn builds_secure_local_forward_command() {
     assert_eq!(forward_value(&args, "-L"), "127.0.0.1:18080:127.0.0.1:8080");
     assert!(args.contains(&"StrictHostKeyChecking=accept-new".into()));
     assert!(args.contains(&"-g".into()));
+    assert_eq!(
+        args.last_chunk::<2>(),
+        Some(&["--".into(), "alice@example.test".into()])
+    );
 }
 
 #[test]

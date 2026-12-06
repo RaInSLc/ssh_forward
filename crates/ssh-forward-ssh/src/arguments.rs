@@ -155,6 +155,7 @@ pub fn openssh_arguments(spec: &ForwardSpec<'_>) -> Vec<String> {
     {
         arguments.extend(["-i".into(), private_key.clone()]);
     }
+    arguments.push("--".into());
     arguments.push(format!(
         "{}@{}",
         host.username,

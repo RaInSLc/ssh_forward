@@ -37,6 +37,7 @@ pub(crate) struct TunnelInput {
     auto_start: bool,
     auto_reconnect: bool,
     auto_open_browser: bool,
+    browser_path: Option<String>,
     enabled: bool,
 }
 
@@ -115,6 +116,7 @@ pub(crate) fn tunnel_draft(input: TunnelInput) -> Result<TunnelDraft, String> {
         auto_start: input.auto_start,
         auto_reconnect: input.auto_reconnect,
         auto_open_browser: input.auto_open_browser,
+        browser_path: input.browser_path,
         enabled: input.enabled,
     })
 }

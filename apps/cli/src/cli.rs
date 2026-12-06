@@ -99,6 +99,12 @@ pub struct TunnelAdd {
         help = "Remote endpoint. For local it is the target service, for remote it is the listen address on the SSH server. Not used by dynamic"
     )]
     pub remote: Option<Endpoint>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Path or security code appended when opening the local tunnel in a browser, e.g. /0bf9b742cb"
+    )]
+    pub browser_path: Option<String>,
 }
 
 /// `tunnel add --type` 的取值，与 [`TunnelType`] 一一对应。

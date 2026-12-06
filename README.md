@@ -72,11 +72,12 @@ npm --prefix apps\desktop run build
 生成可运行的本地 EXE：
 
 ```powershell
-npm --prefix apps\desktop run build
-cargo build --release -p ssh-forward-desktop
+npm --prefix apps\desktop run build:exe
 ```
 
-产物位于 `target\release\ssh-forward-desktop.exe`。Tauri build script 会在 `apps/desktop/dist` 变化后重新生成内嵌前端资源，避免 EXE 启动时错误回退到 `http://localhost:1420`。
+产物位于 `target\release\ssh-forward-desktop.exe`。该命令先构建前端，再以 `--features custom-protocol` 编译，确保 EXE 内嵌前端资源。
+
+> 不要只运行 `cargo build --release -p ssh-forward-desktop`：缺少 `custom-protocol` 特性时 Tauri 会按开发模式加载 `devUrl`（当前为 `http://127.0.0.1:0`），窗口会显示 `ERR_UNSAFE_PORT`。如需手动构建，请使用 `cargo build --release -p ssh-forward-desktop --features custom-protocol`。
 
 生成完整 MSI、NSIS 安装包和其他桌面 bundle：
 

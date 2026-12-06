@@ -41,6 +41,7 @@ fn tunnel_draft(name: &str, host_name: &str) -> TunnelDraft {
         auto_start: false,
         auto_reconnect: true,
         auto_open_browser: false,
+        browser_path: None,
         enabled: true,
     }
 }

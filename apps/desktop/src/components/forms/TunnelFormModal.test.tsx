@@ -5,12 +5,12 @@ import { TunnelFormModal } from "./TunnelFormModal";
 
 afterEach(cleanup);
 
-function setup() {
+function setup(overrides: Partial<ReturnType<typeof newTunnel>> = {}) {
   const save = vi.fn((event) => event.preventDefault());
   const remove = vi.fn().mockResolvedValue(undefined);
   const randomPort = vi.fn().mockResolvedValue(undefined);
   const close = vi.fn();
-  render(<TunnelFormModal editing="web" form={{ ...newTunnel(), name: "web", hostName: "server" }}
+  render(<TunnelFormModal editing="web" form={{ ...newTunnel(), name: "web", hostName: "server", ...overrides }}
     setForm={vi.fn()} hosts={[{ id: "h", name: "server", hostname: "example.test", username: "user",
       port: 22, enabled: true, auth: { type: "ssh_agent" } }]} advancedMode showAdvanced
     setShowAdvanced={vi.fn()} error="" close={close} save={save} remove={remove} randomPort={randomPort} />);
@@ -62,6 +62,17 @@ describe("Tunnel confirmation actions", () => {
     fireEvent.keyDown(screen.getByLabelText("应用启动时自动启动"), { key: "Enter" });
     fireEvent.keyDown(screen.getByLabelText("连接目标服务器"), { key: "Enter" });
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it("shows the local browser url preview with the configured security code", () => {
+    setup({ localPort: 12395, browserPath: "http://127.0.0.1:37938/0bf9b742cb" });
+    expect(screen.getByText("http://127.0.0.1:12395/0bf9b742cb")).toBeTruthy();
+  });
+
+  it("does not report a valid browser path as invalid on non-loopback hosts", () => {
+    setup({ localHost: "0.0.0.0", localPort: 12395, browserPath: "/0bf9b742cb" });
+    expect(screen.getByText(/暂不支持用浏览器打开/)).toBeTruthy();
+    expect(screen.queryByText(/访问路径格式无效/)).toBeNull();
   });
 
   it("keeps random port, deletion and Escape separate from saving", () => {

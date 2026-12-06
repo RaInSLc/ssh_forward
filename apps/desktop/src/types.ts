@@ -40,6 +40,7 @@ export type Tunnel = {
   auto_start?: boolean;
   auto_reconnect?: boolean;
   auto_open_browser: boolean;
+  browser_path?: string;
   enabled: boolean;
 };
 
@@ -104,6 +105,7 @@ export type TunnelForm = {
   autoStart: boolean;
   autoReconnect: boolean;
   autoOpenBrowser: boolean;
+  browserPath: string;
   enabled: boolean;
   customOptionsText: string;
 };

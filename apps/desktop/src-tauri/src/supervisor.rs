@@ -152,13 +152,6 @@ pub(crate) fn scheduler_status(state: &AppState) -> SchedulerStatus {
     }
 }
 
-pub(crate) fn initialize_auto_start(state: &AppState) {
-    let Ok((config, generation)) = current_config(state) else {
-        return;
-    };
-    initialize_auto_start_from(state, &config, generation);
-}
-
 fn initialize_auto_start_from(state: &AppState, config: &Config, generation: u64) {
     let ids = auto_start_ids(config);
     if let Ok(mut runtime) = state.runtime.lock() {
@@ -450,6 +443,7 @@ mod tests {
             auto_start,
             auto_reconnect: true,
             auto_open_browser: false,
+            browser_path: None,
             enabled,
         }
     }

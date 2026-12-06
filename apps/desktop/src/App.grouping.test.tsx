@@ -86,9 +86,11 @@ function cardView(): HTMLElement {
 }
 
 async function renderApp(hosts: unknown[], tunnels: unknown[]) {
-  invoke.mockImplementation(async (command: string) =>
-    command === "get_snapshot" ? makeSnapshot(hosts, tunnels) : undefined,
-  );
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_snapshot") return makeSnapshot(hosts, tunnels);
+    if (command === "get_available_port") return 18899;
+    return undefined;
+  });
   render(<App />);
   await within(hostList()).findByText((hosts[0] as { name: string }).name);
 }
@@ -266,7 +268,7 @@ describe("创建副本", () => {
     expect(nameInput.value).toBe("web-a-副本2");
   });
 
-  it("完整保留类型、端点、GatewayPorts、自定义 -o 与自动打开浏览器", async () => {
+  it("完整保留反向隧道类型、端点、GatewayPorts 与自定义 -o，且不启用浏览器自动打开", async () => {
     localStorage.setItem("ssh-forward-advanced-mode", "true");
     await renderApp(
       [HOST_A],
@@ -275,7 +277,7 @@ describe("创建副本", () => {
           type: "remote",
           remote: { host: "0.0.0.0", port: 8080 },
           gateway_ports: true,
-          custom_options: ["ExitOnForwardFailure=yes"],
+          custom_options: ["AddressFamily=inet"],
           auto_start: true,
           auto_reconnect: false,
           auto_open_browser: true,
@@ -310,8 +312,8 @@ describe("创建副本", () => {
     expect(payload.input.remotePort).toBe(8080);
     expect(payload.input.localPort).toBe(3000);
     expect(payload.input.gatewayPorts).toBe(true);
-    expect(payload.input.customOptions).toEqual(["ExitOnForwardFailure=yes"]);
-    expect(payload.input.autoOpenBrowser).toBe(true);
+    expect(payload.input.customOptions).toEqual(["AddressFamily=inet"]);
+    expect(payload.input.autoOpenBrowser).toBe(false);
     expect(payload.input.autoStart).toBe(true);
     expect(payload.input.autoReconnect).toBe(false);
   });
@@ -398,7 +400,9 @@ describe("创建副本", () => {
       [
         makeTunnel("t1", "shared-web", "host-a", 3000, {
           gateway_ports: true,
-          custom_options: ["ExitOnForwardFailure=yes"],
+          auto_open_browser: true,
+          browser_path: "/panel",
+          custom_options: ["AddressFamily=inet"],
         }),
       ],
     );
@@ -419,6 +423,8 @@ describe("创建副本", () => {
     const payload = payloadOf("create_tunnel");
     expect(payload.input.kind).toBe("local");
     expect(payload.input.gatewayPorts).toBe(true);
-    expect(payload.input.customOptions).toEqual(["ExitOnForwardFailure=yes"]);
+    expect(payload.input.autoOpenBrowser).toBe(true);
+    expect(payload.input.browserPath).toBe("/panel");
+    expect(payload.input.customOptions).toEqual(["AddressFamily=inet"]);
   });
 });

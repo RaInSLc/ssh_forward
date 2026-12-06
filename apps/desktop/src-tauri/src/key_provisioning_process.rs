@@ -111,6 +111,7 @@ pub(crate) fn connection_arguments(
     args.extend([
         "-p".into(),
         host.port.to_string(),
+        "--".into(),
         ssh_login_target(&host.username, &host.hostname),
     ]);
     Ok(args)

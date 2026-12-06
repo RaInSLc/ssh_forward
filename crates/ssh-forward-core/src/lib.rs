@@ -81,6 +81,7 @@ pub struct TunnelDraft {
     pub auto_start: bool,
     pub auto_reconnect: bool,
     pub auto_open_browser: bool,
+    pub browser_path: Option<String>,
     pub enabled: bool,
 }
 
@@ -278,6 +279,7 @@ pub fn upsert_tunnel(
         auto_start: draft.auto_start,
         auto_reconnect: draft.auto_reconnect,
         auto_open_browser: draft.auto_open_browser,
+        browser_path: clean(draft.browser_path),
         enabled: draft.enabled,
     };
 

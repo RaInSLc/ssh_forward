@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - 2026-12-01
 
+### Added
+- **本地转发浏览器访问路径 / 安全码（2026-12-02 16:12:45 +08:00）**：本地转发新增可选 `browser_path` 字段，表单可填写并预览最终打开地址；支持相对路径、查询串，或直接粘贴完整 `http(s)://` URL，主机与端口始终替换为本地监听地址。手动“打开浏览器”和启动后自动打开共用同一地址；同步更新配置模型、Schema、CLI `tunnel add --browser-path`、前端类型/表单/测试。旧配置缺少该字段时保持原有行为。
+
+### Fixed
+- **全面体检缺陷修复与防御性加固（2026-12-06）**：
+  - 修复 `TunnelFormModal` 在非回环监听地址下把合法 `browser_path` 误报为格式无效的问题，并修正自定义 OpenSSH 选项 placeholder（由受管禁止项改为 `AddressFamily=inet`）。
+  - 修复保存 `remote` 反向转发时未清空 `auto_open_browser` 的问题，并在桌面后端 `open_in_browser` 中强制校验仅允许 `TunnelType::Local` 打开浏览器。
+  - 对齐 Rust 与前端 `parse_browser_access` 对路径前导 `//` 的校验时机，统一拦截 `http://host:80//path` 等异常路径。
+  - 校验 `fetchAvailablePort` 返回值并补全测试 mock，消除前端 `App.grouping.test.tsx` 中的 React 受控/非受控组件切换警告。
+  - 禁止主机 `hostname`/`username` 以 `-` 开头或包含空白/控制字符，并在 `ssh` 与 `ssh-keyscan` 命令参数目标前补充 `--` 选项终结符。
+  - 收敛 `set_config_path` 的自动启动初始化入口（由 `auto_start_epoch` 统一驱动），收窄 `release.yml` 顶层权限至 `contents: read`（`contents: write` 下沉至 `release` 作业），将 `runtime_support.rs` 统一为 LF 换行符，并在 `.gitignore` 补充忽略 `.workbuddy/`。
+- **release EXE 回退 devUrl（2026-12-02 16:36:38 +08:00）**：直接用 `cargo build --release -p ssh-forward-desktop` 构建时未启用 Tauri `custom-protocol` 特性，程序按开发模式加载 `devUrl`（`http://127.0.0.1:0`），窗口显示 `ERR_UNSAFE_PORT`。桌面 crate 新增 `custom-protocol` 特性映射，`build.rs` 在 release 未启用该特性时输出警告，并新增 `npm --prefix apps\desktop run build:exe` 一键构建入口；README 更正构建命令。
+
 ### Changed
 - **许可证调整**：项目采用 PolyForm Noncommercial License 1.0.0，允许非商业使用并禁止商业使用；同步 Rust workspace、桌面端 package、README 和根目录 `LICENSE`。
 - **仓库开源设置**：GitHub 仓库可见性调整为公开；完整 Git 历史仍需遵守许可证和现有敏感信息管理约束。

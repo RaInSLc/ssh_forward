@@ -1,3 +1,4 @@
+mod browser;
 mod model;
 mod validation;
 
@@ -10,6 +11,7 @@ use std::{
 
 use serde_json::Value;
 
+pub use browser::parse_browser_access;
 pub use model::*;
 pub use validation::{ConfigError, listen_addresses_conflict, validate};
 
@@ -238,6 +240,7 @@ mod tests {
             auto_start: false,
             auto_reconnect: true,
             auto_open_browser: false,
+            browser_path: None,
             enabled: true,
         }
     }

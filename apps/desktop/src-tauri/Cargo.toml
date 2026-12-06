@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license-file.workspace = true
 
+[features]
+# 直接使用 `cargo build --release` 时必须启用；否则 Tauri 按开发模式加载 devUrl。
+# Tauri CLI（`tauri build` / `npm run build:app`）会自动启用该特性。
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -175,13 +175,16 @@ export default function App() {
         localHost: tunnel.local.host, localPort: tunnel.local.port,
         remoteHost: tunnel.remote?.host ?? "127.0.0.1", remotePort: tunnel.remote?.port ?? 8888,
         gatewayPorts: tunnel.gateway_ports ?? false, autoOpenBrowser: tunnel.auto_open_browser ?? false,
+        browserPath: tunnel.browser_path ?? "",
         autoStart: tunnel.auto_start ?? false, autoReconnect: tunnel.auto_reconnect ?? true,
         enabled: tunnel.enabled ?? true,
         customOptionsText: (tunnel.custom_options ?? []).join("\n") });
     } else {
       const form = newTunnel(); setTunnelForm(form); setPanel("tunnel");
       try { const port = await fetchAvailablePort(form.localHost);
-        if (requestId === portRequestId.current) setTunnelForm((current) => ({ ...current, localPort: port })); }
+        if (requestId === portRequestId.current && validInteger(port, 1)) {
+          setTunnelForm((current) => ({ ...current, localPort: port }));
+        } }
       catch (error) { if (requestId === portRequestId.current) setFormError(`无法分配空闲端口：${String(error)}`); }
       return;
     }
@@ -198,7 +201,8 @@ export default function App() {
       localPort: tunnel.local.port, remoteHost: tunnel.remote?.host ?? "127.0.0.1",
       remotePort: tunnel.remote?.port ?? 8888, gatewayPorts: tunnel.gateway_ports ?? false,
       autoStart: tunnel.auto_start ?? false, autoReconnect: tunnel.auto_reconnect ?? true,
-      autoOpenBrowser: tunnel.auto_open_browser ?? false, enabled: tunnel.enabled ?? true,
+      autoOpenBrowser: tunnel.auto_open_browser ?? false, browserPath: tunnel.browser_path ?? "",
+      enabled: tunnel.enabled ?? true,
       customOptionsText: (tunnel.custom_options ?? []).join("\n") });
     setPanel("tunnel");
   };
@@ -244,7 +248,9 @@ export default function App() {
       gatewayPorts: tunnelForm.gatewayPorts,
       customOptions: options.length ? options : null,
       autoStart: tunnelForm.autoStart, autoReconnect: tunnelForm.autoReconnect,
-      autoOpenBrowser: dynamic ? false : tunnelForm.autoOpenBrowser, enabled: tunnelForm.enabled };
+      autoOpenBrowser: kind !== "local" ? false : tunnelForm.autoOpenBrowser,
+      browserPath: kind !== "local" ? null : tunnelForm.browserPath.trim() || null,
+      enabled: tunnelForm.enabled };
     const error = await action(tunnelEditing ? "edit_tunnel" : "create_tunnel",
       tunnelEditing ? { originalName: tunnelEditing, input } : { input });
     if (error) setFormError(`无法保存 Tunnel：${error}`);
@@ -380,7 +386,7 @@ export default function App() {
       randomPort={async () => {
         const requestId = ++portRequestId.current; const host = tunnelForm.localHost;
         try { const port = await fetchAvailablePort(host);
-          if (requestId === portRequestId.current) { setTunnelForm((form) =>
+          if (requestId === portRequestId.current && validInteger(port, 1)) { setTunnelForm((form) =>
             form.localHost === host ? { ...form, localPort: port } : form); setFormError(""); } }
         catch (error) { if (requestId === portRequestId.current) setFormError(`无法分配空闲端口：${String(error)}`); }
       }} />}

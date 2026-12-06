@@ -13,7 +13,7 @@ export const newTunnel = (): TunnelForm => ({
   name: "", hostName: "", kind: "local", localHost: "127.0.0.1",
   localPort: 18888, remoteHost: "127.0.0.1", remotePort: 8888,
   gatewayPorts: false, autoStart: false, autoReconnect: true,
-  autoOpenBrowser: false, enabled: true, customOptionsText: "",
+  autoOpenBrowser: false, browserPath: "", enabled: true, customOptionsText: "",
 });
 
 export const newSettings = (): SettingsForm => ({

@@ -9,6 +9,7 @@
     "dev:vite": "node ../../scripts/tauri-dev.mjs --vite-only",
     "build": "tsc --noEmit && vite build",
     "build:app": "tauri build --no-sign",
+    "build:exe": "npm run build && cargo build --release -p ssh-forward-desktop --features custom-protocol",
     "check": "tsc --noEmit",
     "test": "vitest run"
   },

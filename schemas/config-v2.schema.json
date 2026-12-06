@@ -96,6 +96,10 @@
         "auto_start": { "type": "boolean", "default": false },
         "auto_reconnect": { "type": "boolean", "default": true },
         "auto_open_browser": { "type": "boolean", "default": false },
+        "browser_path": {
+          "type": "string",
+          "description": "在浏览器中打开本地转发时追加的路径或安全码，例如 /0bf9b742cb；也可填完整 http(s) URL，主机与端口始终使用本地监听地址。"
+        },
         "enabled": { "type": "boolean", "default": true }
       },
       "additionalProperties": false

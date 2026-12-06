@@ -195,6 +195,7 @@ mod tests {
             auto_start: true,
             auto_reconnect: true,
             auto_open_browser: false,
+            browser_path: None,
             enabled: true,
         };
         assert!(source_is_eligible(&config, &tunnel, StartSource::AutoStart));

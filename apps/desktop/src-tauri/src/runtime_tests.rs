@@ -43,6 +43,7 @@ fn tunnel(id: &str, name: &str) -> Tunnel {
         auto_start: false,
         auto_reconnect: true,
         auto_open_browser: false,
+        browser_path: None,
         enabled: true,
     }
 }

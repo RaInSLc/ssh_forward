@@ -202,7 +202,6 @@ pub(crate) fn set_config_path(
     drop(runtime);
     drop(path_guard);
     supervisor::clear_pending(&state);
-    supervisor::initialize_auto_start(&state);
     load_snapshot(&state)
 }
 

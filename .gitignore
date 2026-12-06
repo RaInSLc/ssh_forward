@@ -22,6 +22,7 @@ apps/desktop/dist/
 /报告/
 报告/ai_codes/
 报告/ai_docs/
+.workbuddy/
 .workbuddy-ai/
 
 .opencode/

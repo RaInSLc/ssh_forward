@@ -138,6 +138,7 @@ pub fn run(cli: Cli) -> Result<()> {
                     auto_start: false,
                     auto_reconnect: true,
                     auto_open_browser: false,
+                    browser_path: arguments.browser_path,
                     enabled: true,
                 },
             )?;
@@ -234,6 +235,7 @@ mod tests {
             auto_start: false,
             auto_reconnect: true,
             auto_open_browser: false,
+            browser_path: None,
             enabled: true,
         });
         config

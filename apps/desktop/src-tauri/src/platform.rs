@@ -8,7 +8,7 @@ use std::{
 #[cfg(windows)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use ssh_forward_config::{Host, Tunnel};
+use ssh_forward_config::{Host, Tunnel, TunnelType};
 #[cfg(windows)]
 use std::os::windows::{ffi::OsStrExt, process::CommandExt};
 use tauri::{AppHandle, Manager};
@@ -152,7 +152,7 @@ pub(crate) fn prefetch_host_key(host: &Host, known_hosts: &Path) -> Result<(), S
     }
 
     let mut scan = Command::new("ssh-keyscan");
-    scan.args(["-T", "5", "-p", &host.port.to_string(), &hostname])
+    scan.args(["-T", "5", "-p", &host.port.to_string(), "--", &hostname])
         .stdin(Stdio::null());
     #[cfg(windows)]
     scan.creation_flags(0x0800_0000);
@@ -200,13 +200,18 @@ fn host_key_lookup_name(hostname: &str, port: u16) -> String {
 }
 
 fn local_browser_url(tunnel: &Tunnel) -> Result<String, String> {
+    if tunnel.kind != TunnelType::Local {
+        return Err("仅本地端口转发支持用浏览器打开".into());
+    }
     let host = match normalized_hostname(&tunnel.local.host).as_str() {
         "127.0.0.1" => "127.0.0.1",
         "localhost" => "localhost",
         "::1" => "[::1]",
         _ => return Err("仅支持用浏览器打开本地绑定地址".into()),
     };
-    Ok(format!("http://{}:{}", host, tunnel.local.port))
+    let (scheme, path) =
+        ssh_forward_config::parse_browser_access(tunnel.browser_path.as_deref().unwrap_or(""))?;
+    Ok(format!("{scheme}://{}:{}{path}", host, tunnel.local.port))
 }
 
 fn ensure_openable_url(url: &str) -> Result<(), String> {
@@ -354,6 +359,7 @@ mod tests {
             auto_start: false,
             auto_reconnect: true,
             auto_open_browser: false,
+            browser_path: None,
             enabled: true,
         }
     }
@@ -383,6 +389,42 @@ mod tests {
             local_browser_url(&tunnel("[::1]")).unwrap(),
             "http://[::1]:8080"
         );
+    }
+
+    #[test]
+    fn browser_url_appends_access_path() {
+        let mut value = tunnel("127.0.0.1");
+        value.browser_path = Some("0bf9b742cb".into());
+        assert_eq!(
+            local_browser_url(&value).unwrap(),
+            "http://127.0.0.1:8080/0bf9b742cb"
+        );
+
+        value.browser_path = Some("http://127.0.0.1:37938/0bf9b742cb".into());
+        assert_eq!(
+            local_browser_url(&value).unwrap(),
+            "http://127.0.0.1:8080/0bf9b742cb"
+        );
+
+        value.browser_path = Some("https://example.test:8443/panel".into());
+        assert_eq!(
+            local_browser_url(&value).unwrap(),
+            "https://127.0.0.1:8080/panel"
+        );
+    }
+
+    #[test]
+    fn browser_url_rejects_unsupported_access_scheme_and_non_local_tunnels() {
+        let mut value = tunnel("127.0.0.1");
+        value.browser_path = Some("javascript://alert".into());
+        assert!(local_browser_url(&value).is_err());
+
+        value.browser_path = None;
+        value.kind = TunnelType::Dynamic;
+        assert!(local_browser_url(&value).is_err());
+
+        value.kind = TunnelType::Remote;
+        assert!(local_browser_url(&value).is_err());
     }
 
     #[cfg(windows)]

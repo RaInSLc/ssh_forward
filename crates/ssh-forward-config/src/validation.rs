@@ -55,8 +55,8 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         host_ids.insert(host.id.as_str());
         require_nonempty(&host.name, "host name")?;
         require_unique_name(&mut host_names, &host.name, "host")?;
-        require_nonempty(&host.hostname, "host hostname")?;
-        require_nonempty(&host.username, "host username")?;
+        require_ssh_token(&host.hostname, "host hostname")?;
+        require_ssh_token(&host.username, "host username")?;
         require_port(host.port, "host port")?;
         validate_custom_options(&host.custom_options, &host.name)?;
         if let Some(jump_id) = &host.jump_host_id
@@ -136,6 +136,18 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         require_nonempty(&tunnel.name, "tunnel name")?;
         require_unique_name(&mut tunnel_names, &tunnel.name, "tunnel")?;
         validate_custom_options(&tunnel.custom_options, &tunnel.name)?;
+        if let Some(browser_path) = tunnel
+            .browser_path
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            crate::parse_browser_access(browser_path).map_err(|message| {
+                ConfigError::Validation(format!(
+                    "tunnel '{}' has invalid browser_path: {message}",
+                    tunnel.name
+                ))
+            })?;
+        }
         if !host_ids.contains(tunnel.host_id.as_str()) {
             return Err(ConfigError::Validation(format!(
                 "tunnel '{}' references unknown host_id '{}'",
@@ -290,6 +302,25 @@ fn require_nonempty(value: &str, field: &str) -> Result<(), ConfigError> {
     }
 }
 
+fn require_ssh_token(value: &str, field: &str) -> Result<(), ConfigError> {
+    require_nonempty(value, field)?;
+    let trimmed = value.trim();
+    if trimmed.starts_with('-') {
+        return Err(ConfigError::Validation(format!(
+            "{field} cannot start with '-'"
+        )));
+    }
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(ConfigError::Validation(format!(
+            "{field} cannot contain whitespace or control characters"
+        )));
+    }
+    Ok(())
+}
+
 fn require_port(port: u16, field: &str) -> Result<(), ConfigError> {
     if port == 0 {
         Err(ConfigError::Validation(format!(
@@ -360,6 +391,7 @@ mod tests {
             auto_start: false,
             auto_reconnect: true,
             auto_open_browser: false,
+            browser_path: None,
             enabled: true,
         };
         let duplicate = Tunnel {
@@ -387,6 +419,7 @@ mod tests {
             auto_start: false,
             auto_reconnect: true,
             auto_open_browser: false,
+            browser_path: None,
             enabled: true,
         };
         validate(&config(vec![host.clone()], vec![tunnel.clone()])).unwrap();
@@ -432,5 +465,17 @@ mod tests {
         assert!(!listen_addresses_conflict("0.0.0.0", "::1"));
         assert!(!listen_addresses_conflict("::", "127.0.0.1"));
         assert!(!listen_addresses_conflict("127.0.0.1", "192.168.1.20"));
+    }
+
+    #[test]
+    fn rejects_option_like_or_whitespace_host_tokens() {
+        let mut bad_host = host("11111111-1111-1111-1111-111111111111", "bad");
+        bad_host.hostname = "-oProxyCommand=calc".into();
+        assert!(validate(&config(vec![bad_host.clone()], vec![])).is_err());
+        bad_host.hostname = "example.test".into();
+        bad_host.username = "-alice".into();
+        assert!(validate(&config(vec![bad_host.clone()], vec![])).is_err());
+        bad_host.username = "alice bob".into();
+        assert!(validate(&config(vec![bad_host], vec![])).is_err());
     }
 }
