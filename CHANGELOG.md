@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] - 2026-12-01
+## [0.1.29] - 2026-12-06
 
 ### Added
 - **本地转发浏览器访问路径 / 安全码（2026-12-02 16:12:45 +08:00）**：本地转发新增可选 `browser_path` 字段，表单可填写并预览最终打开地址；支持相对路径、查询串，或直接粘贴完整 `http(s)://` URL，主机与端口始终替换为本地监听地址。手动“打开浏览器”和启动后自动打开共用同一地址；同步更新配置模型、Schema、CLI `tunnel add --browser-path`、前端类型/表单/测试。旧配置缺少该字段时保持原有行为。
