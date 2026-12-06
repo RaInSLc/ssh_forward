@@ -4,7 +4,23 @@ import type { Snapshot, Tunnel } from "../types";
 
 type BatchCommand = "start_tunnel" | "stop_tunnel";
 
-export function useBatchActions(loadData: () => Promise<void>, actionLock: React.RefObject<boolean>) {
+// 与后端 supervisor.rs 的 MAX_START_WORKERS 保持一致，避免单机/SSH 服务端瞬时并发过高。
+export const BATCH_CONCURRENCY = 4;
+
+function formatInFlightResult(command: BatchCommand, names: string[]): string {
+  const verb = command === "start_tunnel" ? "启动" : "停止";
+  if (names.length <= 1) {
+    return `正在${verb}：${names[0] ?? ""}`;
+  }
+  const preview = names.slice(0, 2).join("、");
+  return `正在并发${verb}（进行中 ${names.length} 项）：${preview}${names.length > 2 ? " 等" : ""}`;
+}
+
+export function useBatchActions(
+  loadData: () => Promise<void>,
+  actionLock: React.RefObject<boolean>,
+  onTunnelUsed?: (ids: string[]) => void,
+) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
@@ -30,9 +46,11 @@ export function useBatchActions(loadData: () => Promise<void>, actionLock: React
     let skipped = 0;
     const failures: string[] = [];
     const failedItems: Tunnel[] = [];
+    const startedIds: string[] = [];
     try {
       const latest = await invoke<Snapshot>("get_snapshot");
       setRetry(null);
+      const queue: Tunnel[] = [];
       for (const selected of items) {
         if (cancel.current) break;
         const tunnel = latest.config.tunnels.find((item) => item.id === selected.id);
@@ -44,17 +62,51 @@ export function useBatchActions(loadData: () => Promise<void>, actionLock: React
         if (shouldSkip) {
           skipped += 1;
           setProgress({ done: succeeded + skipped + failures.length, total: items.length });
-          continue;
+        } else {
+          queue.push(tunnel);
         }
-        setResult(`正在${command === "start_tunnel" ? "启动" : "停止"}：${tunnel.name}`);
-        try {
-          await invoke(command, { name: tunnel.name });
-          succeeded += 1;
-        } catch (error) {
-          failures.push(`${tunnel.name}: ${String(error)}`);
-          failedItems.push(tunnel);
-        }
-        setProgress({ done: succeeded + skipped + failures.length, total: items.length });
+      }
+
+      if (!cancel.current && queue.length > 0) {
+        let cursor = 0;
+        const activeNames: string[] = [];
+        const syncInFlight = () => {
+          if (activeNames.length > 0) {
+            setResult(formatInFlightResult(command, activeNames));
+          }
+        };
+        const worker = async () => {
+          while (!cancel.current) {
+            const index = cursor;
+            if (index >= queue.length) break;
+            cursor += 1;
+            const tunnel = queue[index];
+            activeNames.push(tunnel.name);
+            syncInFlight();
+            try {
+              await invoke(command, { name: tunnel.name });
+              succeeded += 1;
+              if (command === "start_tunnel") startedIds.push(tunnel.id);
+            } catch (error) {
+              failures.push(`${tunnel.name}: ${String(error)}`);
+              failedItems.push(tunnel);
+            } finally {
+              const pos = activeNames.indexOf(tunnel.name);
+              if (pos >= 0) activeNames.splice(pos, 1);
+              setProgress({ done: succeeded + skipped + failures.length, total: items.length });
+              syncInFlight();
+            }
+          }
+        };
+        const workers = Array.from(
+          { length: Math.min(BATCH_CONCURRENCY, queue.length) },
+          () => worker(),
+        );
+        await Promise.all(workers);
+      }
+
+      if (startedIds.length > 0) {
+        onTunnelUsed?.(startedIds);
       }
       const remaining = items.length - succeeded - skipped - failures.length;
       setRetry(failedItems.length ? { command, items: failedItems } : null);

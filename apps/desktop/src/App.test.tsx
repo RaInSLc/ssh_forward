@@ -172,24 +172,28 @@ describe("批量转发操作", () => {
     expect(invoke.mock.calls.filter(([command]) => command === "start_tunnel")).toHaveLength(1);
   });
 
-  it("取消等待当前操作完成，保留进度且不执行剩余任务", async () => {
-    const tunnels = [makeRemoteTunnel(), { ...makeRemoteTunnel(), id: "second", name: "second" }];
-    let finish!: () => void;
+  it("取消等待当前并发批次完成，保留进度且不执行剩余任务", async () => {
+    const tunnels = Array.from({ length: 5 }, (_, index) => ({
+      ...makeRemoteTunnel(),
+      id: index === 0 ? "tunnel-1" : `t-${index + 1}`,
+      name: index === 0 ? "expose-web" : `t-${index + 1}`,
+    }));
+    const resolvers: Array<() => void> = [];
     invoke.mockImplementation((command: string) => command === "get_snapshot"
       ? Promise.resolve(makeSnapshot(tunnels))
-      : new Promise<void>((resolve) => { finish = resolve; }));
+      : new Promise<void>((resolve) => { resolvers.push(resolve); }));
     render(<App />);
     await within(hostList()).findByText(HOST_NAME);
     fireEvent.click(screen.getByLabelText("全选"));
     fireEvent.click(screen.getByRole("button", { name: "批量启动" }));
-    await screen.findByText("正在启动：expose-web");
-    expect(screen.getByText("已处理 0/2")).toBeTruthy();
+    await screen.findByText(/正在并发启动（进行中 4 项）/);
+    expect(screen.getByText("已处理 0/5")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "取消剩余任务" }));
     expect((screen.getByRole("button", { name: "等待当前操作结束" }) as HTMLButtonElement).disabled).toBe(true);
-    finish();
-    await screen.findByText(/批量操作已取消：成功 1，跳过 0，失败 0，未执行 1/);
-    expect(screen.getByText("已处理 1/2")).toBeTruthy();
-    expect(invoke.mock.calls.filter(([command]) => command === "start_tunnel")).toHaveLength(1);
+    resolvers.forEach((finish) => finish());
+    await screen.findByText(/批量操作已取消：成功 4，跳过 0，失败 0，未执行 1/);
+    expect(screen.getByText("已处理 4/5")).toBeTruthy();
+    expect(invoke.mock.calls.filter(([command]) => command === "start_tunnel")).toHaveLength(4);
   });
 
   it("失败重试独立于当前选择，读取新快照并仅重试原操作失败项", async () => {

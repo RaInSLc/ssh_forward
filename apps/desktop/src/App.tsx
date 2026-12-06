@@ -7,6 +7,8 @@ import { newHost, newSettings, newTunnel, settingsFromSnapshot, storedAdvancedMo
 import type { AuthType, Host, HostForm, SettingsForm, Snapshot, Theme, Tunnel,
   TunnelForm, ViewMode } from "./types";
 import { groupTunnels } from "./tunnelPresentation";
+import { loadTunnelUsage, recordTunnelUsage, saveSortMode, sortTunnelGroups, sortTunnels,
+  storedSortMode, type SortMode, type TunnelUsageMap } from "./tunnelUsage";
 import { listenAddressesConflict } from "./listenAddresses";
 import { useBatchActions } from "./hooks/useBatchActions";
 import { Sidebar, WorkspaceHeader } from "./components/AppChrome";
@@ -47,6 +49,8 @@ export default function App() {
   const [advancedMode, setAdvancedMode] = useState(storedAdvancedMode);
   const [viewMode, setViewMode] = useState<ViewMode>(storedViewMode);
   const [groupByHost, setGroupByHost] = useState(storedGroupByHost);
+  const [sortMode, setSortMode] = useState<SortMode>(storedSortMode);
+  const [usage, setUsage] = useState<TunnelUsageMap>(loadTunnelUsage);
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<{ tunnel: string; text: string } | null>(null);
@@ -74,8 +78,10 @@ export default function App() {
   const hosts = snapshot?.config.hosts ?? [];
   const tunnels = snapshot?.config.tunnels ?? [];
   const statuses = snapshot?.statuses ?? {};
-  const hostGroups = groupTunnels(hosts, tunnels);
-  const displayedGroups = groupByHost ? hostGroups : [{ key: "__flat__", name: "", caption: "", tunnels }];
+  const sortedTunnels = sortTunnels(tunnels, statuses, usage, sortMode);
+  const hostGroups = sortTunnelGroups(groupTunnels(hosts, tunnels), statuses, usage, sortMode);
+  const displayedGroups = groupByHost ? hostGroups : [{ key: "__flat__", name: "", caption: "", tunnels: sortedTunnels }];
+  const markTunnelsUsed = (ids: string[]) => setUsage((current) => recordTunnelUsage(current, ids));
 
   const loadData = () => {
     if (snapshotInFlight.current) {
@@ -107,7 +113,7 @@ export default function App() {
     snapshotInFlight.current = request;
     return request;
   };
-  const batch = useBatchActions(loadData, actionLock);
+  const batch = useBatchActions(loadData, actionLock, markTunnelsUsed);
   const tunnelIds = tunnels.map((tunnel) => tunnel.id).join("\n");
 
   useEffect(() => {
@@ -138,7 +144,14 @@ export default function App() {
       return message;
     }
     actionLock.current = true;
-    try { await invoke(command, payload); snapshotNoticeActive.current = false; setNotice("操作完成"); void loadData(); return ""; }
+    try {
+      await invoke(command, payload);
+      if ((command === "start_tunnel" || command === "open_tunnel_in_browser") && typeof payload.name === "string") {
+        const used = tunnels.find((item) => item.name === payload.name);
+        if (used) markTunnelsUsed([used.id]);
+      }
+      snapshotNoticeActive.current = false; setNotice("操作完成"); void loadData(); return "";
+    }
     catch (error) { const message = String(error); snapshotNoticeActive.current = false; setNotice(message); return message; }
     finally { actionLock.current = false; }
   };
@@ -324,7 +337,11 @@ export default function App() {
   };
   const closeDiagnostics = () => { diagnosticsRequestId.current += 1; setLoadingDiagnostics(false); setDiagnostics(null); };
   const copy = async (text: string, id: string) => {
-    try { await navigator.clipboard.writeText(text); setCopiedId(id); setTimeout(() => setCopiedId(null), 2000); }
+    try {
+      await navigator.clipboard.writeText(text); setCopiedId(id); setTimeout(() => setCopiedId(null), 2000);
+      const match = /^(?:card|tbl)-(?:local|remote|dynamic)-(.+)$/.exec(id);
+      if (match) markTunnelsUsed([match[1]]);
+    }
     catch (error) { snapshotNoticeActive.current = false; setNotice(`复制失败：${String(error)}`); }
   };
 
@@ -360,15 +377,16 @@ export default function App() {
       setConfigMessage(""); setPanel("settings"); }}
     openAbout={() => setAboutOpen(true)} />
     <section className="workspace"><WorkspaceHeader advancedMode={advancedMode} viewMode={viewMode} groupByHost={groupByHost}
-      theme={theme} hasHosts={!!hosts.length} toggleAdvanced={() => { const next = !advancedMode; setAdvancedMode(next); localStorage.setItem("ssh-forward-advanced-mode", String(next)); }}
+      sortMode={sortMode} theme={theme} hasHosts={!!hosts.length} toggleAdvanced={() => { const next = !advancedMode; setAdvancedMode(next); localStorage.setItem("ssh-forward-advanced-mode", String(next)); }}
       toggleView={() => { const next = viewMode === "grid" ? "table" : "grid"; setViewMode(next); localStorage.setItem("ssh-forward-view-mode", next); }}
       toggleGroup={() => { const next = !groupByHost; setGroupByHost(next); localStorage.setItem("ssh-forward-group-by-host", String(next)); }}
+      toggleSort={() => { const next: SortMode = sortMode === "frequent" ? "config" : "frequent"; setSortMode(next); saveSortMode(next); }}
       toggleTheme={() => setTheme(theme === "light" ? "dark" : "light")} openTunnel={() => void openTunnel()} />
       <p className="operation-notice" role="log" aria-live="polite">{notice}</p>
-      <BatchToolbar tunnels={tunnels} groups={hostGroups} selectedIds={batch.selectedIds} setSelectedIds={batch.setSelectedIds}
+      <BatchToolbar tunnels={sortedTunnels} groups={hostGroups} selectedIds={batch.selectedIds} setSelectedIds={batch.setSelectedIds}
         busy={batch.busy} cancelRequested={batch.cancelRequested} progress={batch.progress} retry={batch.retry}
         result={batch.result} run={batch.run} requestCancel={batch.requestCancel} />
-      <TunnelList hosts={hosts} tunnels={tunnels} statuses={statuses} groups={displayedGroups} groupByHost={groupByHost}
+      <TunnelList hosts={hosts} tunnels={sortedTunnels} statuses={statuses} groups={displayedGroups} groupByHost={groupByHost}
         collapsedGroups={collapsedGroups} viewMode={viewMode} advancedMode={advancedMode} selectedIds={batch.selectedIds}
         batchBusy={batch.busy} copiedId={copiedId} toggleGroup={(key) => setCollapsedGroups((items) => items.includes(key) ? items.filter((item) => item !== key) : [...items, key])}
         toggleSelected={toggleSelected} setSelectedIds={batch.setSelectedIds} copy={copy} action={action} edit={(tunnel) => void openTunnel(tunnel)} duplicate={duplicateTunnel}

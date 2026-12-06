@@ -1,4 +1,5 @@
 import type { Host, Theme, ViewMode } from "../types";
+import type { SortMode } from "../tunnelUsage";
 
 export function Sidebar({ hosts, advancedMode, supervisor, scheduler, path, version, openHost, openSettings, openAbout }: {
   hosts: Host[]; advancedMode: boolean; notice: string; path?: string; version: string;
@@ -31,11 +32,11 @@ export function Sidebar({ hosts, advancedMode, supervisor, scheduler, path, vers
   </aside>;
 }
 
-export function WorkspaceHeader({ advancedMode, viewMode, groupByHost, theme, hasHosts,
-  toggleAdvanced, toggleView, toggleGroup, toggleTheme, openTunnel }: {
-  advancedMode: boolean; viewMode: ViewMode; groupByHost: boolean; theme: Theme; hasHosts: boolean;
+export function WorkspaceHeader({ advancedMode, viewMode, groupByHost, sortMode, theme, hasHosts,
+  toggleAdvanced, toggleView, toggleGroup, toggleSort, toggleTheme, openTunnel }: {
+  advancedMode: boolean; viewMode: ViewMode; groupByHost: boolean; sortMode: SortMode; theme: Theme; hasHosts: boolean;
   toggleAdvanced: () => void; toggleView: () => void; toggleGroup: () => void;
-  toggleTheme: () => void; openTunnel: () => void;
+  toggleSort: () => void; toggleTheme: () => void; openTunnel: () => void;
 }) {
   return <header><div><p className="eyebrow">
     {advancedMode ? "FORWARDS & PROXY / 进阶转发与代理" : "LOCAL FORWARDS / 本地端口转发"}
@@ -48,6 +49,9 @@ export function WorkspaceHeader({ advancedMode, viewMode, groupByHost, theme, ha
     <button className={`view-toggle-btn ${groupByHost ? "active" : ""}`} onClick={toggleGroup}
       title={groupByHost ? "取消按服务器分组" : "按服务器分组"}
       aria-pressed={groupByHost}>{groupByHost ? "已分组" : "分组"}</button>
+    <button className={`view-toggle-btn ${sortMode === "frequent" ? "active" : ""}`} onClick={toggleSort}
+      title={sortMode === "frequent" ? "当前按常用在前排序，点击切换为配置顺序" : "当前按配置顺序排序，点击切换为常用在前"}
+      aria-pressed={sortMode === "frequent"}>{sortMode === "frequent" ? "常用优先" : "配置顺序"}</button>
     <button className="theme-toggle" onClick={toggleTheme}>{theme === "light" ? "夜间" : "日间"}</button>
     <button className="primary" disabled={!hasHosts} title={hasHosts ? "新建转发" : "请先添加 SSH 服务器"} onClick={openTunnel}>
       {advancedMode ? "+ 新建 Tunnel / 代理" : "+ 新建 Tunnel"}</button>
