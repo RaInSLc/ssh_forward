@@ -53,6 +53,7 @@ export default function App() {
   const [groupByHost, setGroupByHost] = useState(storedGroupByHost);
   const [sortMode, setSortMode] = useState<SortMode>(storedSortMode);
   const [usage, setUsage] = useState<TunnelUsageMap>(loadTunnelUsage);
+  const usageRef = useRef<TunnelUsageMap>(usage);
   const [pinnedIds, setPinnedIds] = useState<string[]>(loadPinnedIds);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -87,7 +88,10 @@ export default function App() {
   const sortedTunnels = sortTunnels(filteredTunnels, statuses, usage, sortMode, pinnedIds);
   const hostGroups = sortTunnelGroups(groupTunnels(hosts, filteredTunnels), statuses, usage, sortMode, pinnedIds);
   const displayedGroups = groupByHost ? hostGroups : [{ key: "__flat__", name: "", caption: "", tunnels: sortedTunnels }];
-  const markTunnelsUsed = (ids: string[]) => setUsage((current) => recordTunnelUsage(current, ids));
+  // 后台静默记录使用频次，避免点击复制/启动/打开浏览器时卡片在鼠标下突然重排跳动。
+  const markTunnelsUsed = (ids: string[]) => {
+    usageRef.current = recordTunnelUsage(usageRef.current, ids);
+  };
   const togglePinned = (id: string) => setPinnedIds((current) => togglePinnedId(current, id));
 
   const loadData = () => {
@@ -334,6 +338,7 @@ export default function App() {
       const next = await invoke<Snapshot>("set_config_path", { path: configPath });
       if (requestId !== configRequestId.current) return;
       snapshotQueued.current = false; setSnapshot(next); setConfigPath(next.path);
+      setUsage(usageRef.current);
       shownAlerts.current.clear(); setAlerts([]);
       setSettingsForm(settingsFromSnapshot(next.config.settings)); settingsDirty.current = false;
       batch.reset(); setFormError(""); setConfigMessage("配置已切换并设为下次启动默认路径");
@@ -403,7 +408,11 @@ export default function App() {
       sortMode={sortMode} theme={theme} hasHosts={!!hosts.length} toggleAdvanced={() => { const next = !advancedMode; setAdvancedMode(next); localStorage.setItem("ssh-forward-advanced-mode", String(next)); }}
       toggleView={() => { const next = viewMode === "grid" ? "table" : "grid"; setViewMode(next); localStorage.setItem("ssh-forward-view-mode", next); }}
       toggleGroup={() => { const next = !groupByHost; setGroupByHost(next); localStorage.setItem("ssh-forward-group-by-host", String(next)); }}
-      toggleSort={() => { const next: SortMode = sortMode === "frequent" ? "config" : "frequent"; setSortMode(next); saveSortMode(next); }}
+      toggleSort={() => {
+        const next: SortMode = sortMode === "frequent" ? "config" : "frequent";
+        if (next === "frequent") setUsage(usageRef.current);
+        setSortMode(next); saveSortMode(next);
+      }}
       toggleTheme={() => setTheme(theme === "light" ? "dark" : "light")} openTunnel={() => void openTunnel()} />
       <p className="operation-notice" role="log" aria-live="polite">{notice}</p>
       <FilterBar tunnels={tunnels} statuses={statuses} query={searchQuery} setQuery={setSearchQuery}

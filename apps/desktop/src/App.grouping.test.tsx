@@ -427,4 +427,37 @@ describe("创建副本", () => {
     expect(payload.input.browserPath).toBe("/panel");
     expect(payload.input.customOptions).toEqual(["AddressFamily=inet"]);
   });
+
+  it("点击复制地址仅后台记录热度，当前卡片不跳动，下次加载才置前", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const tunnels = [
+      makeTunnel("t1", "web-a", "host-a", 18001),
+      makeTunnel("t2", "db-a", "host-a", 18002),
+    ];
+    const snapshot = {
+      ...makeSnapshot([HOST_A], tunnels),
+      statuses: { "web-a": { state: "running" }, "db-a": { state: "running" } },
+    };
+    invoke.mockImplementation(async (command: string) =>
+      command === "get_snapshot" ? snapshot : undefined,
+    );
+    render(<App />);
+    await within(hostList()).findByText("prod-a");
+
+    const cardTitles = () => Array.from(cardView().querySelectorAll(".tunnel-card h2")).map((n) => n.textContent);
+    expect(cardTitles()).toEqual(["web-a", "db-a"]);
+
+    fireEvent.click(within(tunnelCard("db-a")).getByRole("button", { name: "复制地址" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+
+    // 当下卡片顺序保持原地不动。
+    expect(cardTitles()).toEqual(["web-a", "db-a"]);
+
+    // 重新打开应用后，累计热度生效，db-a 自动排到前面。
+    cleanup();
+    render(<App />);
+    await within(hostList()).findByText("prod-a");
+    expect(cardTitles()).toEqual(["db-a", "web-a"]);
+  });
 });
