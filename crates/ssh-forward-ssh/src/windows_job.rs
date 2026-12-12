@@ -34,6 +34,7 @@ impl Drop for SafeJob {
     }
 }
 
+#[allow(dead_code)]
 static GLOBAL_JOB: OnceLock<Result<SafeJob, JobError>> = OnceLock::new();
 
 #[derive(Clone, Copy)]
@@ -82,6 +83,7 @@ fn create_job() -> Result<SafeJob, JobError> {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn assign_to_job(child: &std::process::Child) -> io::Result<()> {
     let job = GLOBAL_JOB.get_or_init(create_job);
     let job = job.as_ref().map_err(|error| error.into_io())?;

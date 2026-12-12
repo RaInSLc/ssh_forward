@@ -172,9 +172,6 @@ fn commit_key_with_verifier(
     remove_stored_password: bool,
     verify: impl FnOnce(&Path, &ssh_forward_config::Config, &Host, &str) -> Result<KeyInfo, String>,
 ) -> Result<KeyInfo, String> {
-    if !remove_stored_password {
-        return Err("切换为私钥认证前必须明确同意删除本地保存的密码".into());
-    }
     let (path, config, host, generation) = {
         let _operation = state
             .config_operation
@@ -186,6 +183,9 @@ fn commit_key_with_verifier(
             .load(std::sync::atomic::Ordering::Acquire);
         (path, config, host, generation)
     };
+    if host.auth.kind == AuthType::Password && !remove_stored_password {
+        return Err("切换为私钥认证前必须明确同意删除本地保存的密码".into());
+    }
     let private_snapshot = PrivateKeySnapshot::capture(private_key_path)?;
     let key = verify(&path, &config, &host, private_key_path)?;
     let _operation = state
@@ -346,10 +346,21 @@ fn public_key_path(private: &Path) -> PathBuf {
 }
 
 fn absolute_path(value: &str) -> Result<PathBuf, String> {
-    let path = PathBuf::from(value.trim());
-    if path.as_os_str().is_empty() {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
         return Err("私钥路径不能为空".into());
     }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .ok_or("无法定位用户主目录以展开 ~ 路径")?;
+        return Ok(home.join(rest));
+    }
+    let path = PathBuf::from(trimmed);
     if path.is_absolute() {
         Ok(path)
     } else {

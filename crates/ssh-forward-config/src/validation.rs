@@ -189,7 +189,7 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
 }
 
 fn validate_custom_options(options: &[String], owner: &str) -> Result<(), ConfigError> {
-    const MANAGED: [&str; 8] = [
+    const MANAGED: [&str; 11] = [
         "localforward",
         "dynamicforward",
         "remoteforward",
@@ -198,13 +198,16 @@ fn validate_custom_options(options: &[String], owner: &str) -> Result<(), Config
         "stricthostkeychecking",
         "proxyjump",
         "proxycommand",
+        "localcommand",
+        "permitlocalcommand",
+        "remotecommand",
     ];
     for option in options {
         let name = option
-            .split(['=', ' '])
+            .trim()
+            .split(|ch: char| ch == '=' || ch.is_whitespace())
             .next()
             .unwrap_or("")
-            .trim()
             .to_ascii_lowercase();
         if MANAGED.contains(&name.as_str()) {
             return Err(ConfigError::Validation(format!(
@@ -452,6 +455,10 @@ mod tests {
         assert!(validate(&config(vec![first, second, third], vec![])).is_err());
         let mut owner = host("44444444-4444-4444-4444-444444444444", "owner");
         owner.custom_options = vec!["LocalForward=127.0.0.1:1 example:1".into()];
+        assert!(validate(&config(vec![owner.clone()], vec![])).is_err());
+        owner.custom_options = vec!["ProxyCommand\tcalc.exe".into()];
+        assert!(validate(&config(vec![owner.clone()], vec![])).is_err());
+        owner.custom_options = vec!["LocalCommand=whoami".into()];
         assert!(validate(&config(vec![owner], vec![])).is_err());
     }
 

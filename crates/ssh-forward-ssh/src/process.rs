@@ -2,8 +2,9 @@ use std::{
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Child, ChildStderr, Command, ExitStatus, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
     thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -12,6 +13,9 @@ use crate::{
     askpass::{self, AskpassScript},
     logging::Diagnostics,
 };
+
+const MAX_STDERR_LINE_BYTES: usize = 4096;
+const READER_JOIN_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SshExitReport {
@@ -25,9 +29,12 @@ pub struct OpenSshForward {
     exit_status: Option<ExitStatus>,
     #[cfg(unix)]
     process_group: Option<libc::pid_t>,
+    #[cfg(windows)]
+    job: Option<crate::windows_job::ScopedProcessJob>,
     _askpass: Option<AskpassScript>,
     diagnostics: Arc<Mutex<Diagnostics>>,
     stderr_reader: Option<JoinHandle<()>>,
+    reader_done: Arc<(Mutex<bool>, Condvar)>,
     log_path: Option<PathBuf>,
 }
 
@@ -55,11 +62,6 @@ impl OpenSshForward {
             .stderr(Stdio::piped());
         #[cfg(unix)]
         crate::unix_process::configure(&mut command);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
-        }
         if let Some(password) = spec.password {
             let script = askpass.as_ref().expect("password requires askpass script");
             command.env("SSH_ASKPASS", script.path());
@@ -68,27 +70,37 @@ impl OpenSshForward {
             command.env("SSH_FORWARD_PASSWORD", password);
         }
 
+        #[cfg(windows)]
+        let (mut child, job) = {
+            let (child, job) = crate::windows_job::ScopedProcessJob::spawn(&mut command)
+                .map_err(SshError::Start)?;
+            (child, Some(job))
+        };
+        #[cfg(not(windows))]
         let mut child = command.spawn().map_err(SshError::Start)?;
         #[cfg(unix)]
         let process_group = crate::unix_process::process_group(&child);
-        #[cfg(windows)]
-        if let Err(error) = crate::windows_job::assign_to_job(&child) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(SshError::Start(error));
+
+        let reader_done = Arc::new((Mutex::new(false), Condvar::new()));
+        let stderr_reader = child.stderr.take().map(|stderr| {
+            spawn_stderr_reader(stderr, Arc::clone(&diagnostics), Arc::clone(&reader_done))
+        });
+        if stderr_reader.is_none()
+            && let Ok(mut done) = reader_done.0.lock()
+        {
+            *done = true;
         }
-        let stderr_reader = child
-            .stderr
-            .take()
-            .map(|stderr| spawn_stderr_reader(stderr, Arc::clone(&diagnostics)));
         Ok(Self {
             child,
             exit_status: None,
             #[cfg(unix)]
             process_group,
+            #[cfg(windows)]
+            job,
             _askpass: askpass,
             diagnostics,
             stderr_reader,
+            reader_done,
             log_path: spec.log_path.map(Path::to_path_buf),
         })
     }
@@ -110,6 +122,22 @@ impl OpenSshForward {
             .lock()
             .map(|diagnostics| diagnostics.tail())
             .unwrap_or_default()
+    }
+
+    /// 检查近期 stderr 中是否存在本地转发通道打开失败（远端目标不可达）。
+    pub fn recent_channel_warning(&self) -> Option<String> {
+        let tail = self.stderr_tail();
+        tail.iter().rev().take(6).find_map(|line| {
+            let lower = line.to_ascii_lowercase();
+            if lower.contains("open failed")
+                || lower.contains("connect failed")
+                || lower.contains("administratively prohibited")
+            {
+                Some(format!("远端目标不可达：{}", line.trim()))
+            } else {
+                None
+            }
+        })
     }
 
     pub fn exit_stderr_tail(&mut self) -> Vec<String> {
@@ -151,7 +179,19 @@ impl OpenSshForward {
         return crate::unix_process::terminate(&mut self.child, self.process_group)
             .map_err(SshError::Start);
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            // 关闭每隧道独立 Job Handle 会触发 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE，
+            // 同步终止 ssh 及其 ProxyCommand 等全部后代进程。
+            drop(self.job.take());
+            if self.child.try_wait().map_err(SshError::Start)?.is_none() {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+            Ok(())
+        }
+
+        #[cfg(not(any(unix, windows)))]
         {
             if self.child.try_wait().map_err(SshError::Start)?.is_none() {
                 self.child.kill().map_err(SshError::Start)?;
@@ -162,9 +202,25 @@ impl OpenSshForward {
     }
 
     fn join_reader(&mut self) {
-        if let Some(reader) = self.stderr_reader.take() {
-            let _ = reader.join();
+        let Some(reader) = self.stderr_reader.take() else {
+            return;
+        };
+        let deadline = Instant::now() + READER_JOIN_TIMEOUT;
+        let (lock, cvar) = &*self.reader_done;
+        if let Ok(mut done) = lock.lock() {
+            while !*done {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    // 超时后放弃等待并 detach，避免后代进程持有 stderr 导致停止路径永久阻塞。
+                    return;
+                }
+                let Ok((guard, _)) = cvar.wait_timeout(done, remaining) else {
+                    return;
+                };
+                done = guard;
+            }
         }
+        let _ = reader.join();
     }
 }
 
@@ -178,6 +234,7 @@ impl Drop for OpenSshForward {
 fn spawn_stderr_reader(
     stderr: ChildStderr,
     diagnostics: Arc<Mutex<Diagnostics>>,
+    reader_done: Arc<(Mutex<bool>, Condvar)>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let _ = read_stderr(stderr, |line| match diagnostics.lock() {
@@ -187,6 +244,11 @@ fn spawn_stderr_reader(
             }
             Err(_) => false,
         });
+        let (lock, cvar) = &*reader_done;
+        if let Ok(mut done) = lock.lock() {
+            *done = true;
+            cvar.notify_all();
+        }
     })
 }
 
@@ -199,8 +261,31 @@ where
     let mut bytes = Vec::new();
     loop {
         bytes.clear();
-        let count = reader.read_until(b'\n', &mut bytes)?;
-        if count == 0 {
+        let mut truncated = false;
+        let mut total_read = 0usize;
+        loop {
+            let chunk = reader.fill_buf()?;
+            if chunk.is_empty() {
+                break;
+            }
+            let newline = chunk.iter().position(|&b| b == b'\n');
+            let take = newline.map_or(chunk.len(), |pos| pos + 1);
+            total_read += take;
+            if bytes.len() < MAX_STDERR_LINE_BYTES {
+                let allow = (MAX_STDERR_LINE_BYTES - bytes.len()).min(take);
+                bytes.extend_from_slice(&chunk[..allow]);
+                if allow < take {
+                    truncated = true;
+                }
+            } else {
+                truncated = true;
+            }
+            reader.consume(take);
+            if newline.is_some() {
+                break;
+            }
+        }
+        if total_read == 0 {
             return Ok(());
         }
         if bytes.last() == Some(&b'\n') {
@@ -209,7 +294,11 @@ where
                 bytes.pop();
             }
         }
-        if !record(String::from_utf8_lossy(&bytes).into_owned()) {
+        let mut line = String::from_utf8_lossy(&bytes).into_owned();
+        if truncated {
+            line.push_str(" ...[truncated]");
+        }
+        if !record(line) {
             return Ok(());
         }
     }
@@ -217,11 +306,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{OpenSshForward, read_stderr, spawn_stderr_reader};
+    use super::{MAX_STDERR_LINE_BYTES, OpenSshForward, read_stderr, spawn_stderr_reader};
     use crate::logging::Diagnostics;
     use std::{
         process::{Command, Stdio},
-        sync::{Arc, Mutex},
+        sync::{Arc, Condvar, Mutex},
     };
 
     #[test]
@@ -239,6 +328,22 @@ mod tests {
     }
 
     #[test]
+    fn oversized_stderr_line_is_truncated_safely() {
+        let mut input = vec![b'a'; MAX_STDERR_LINE_BYTES + 2000];
+        input.extend_from_slice(b"\nnext-line\n");
+        let mut lines = Vec::new();
+        read_stderr(&input[..], |line| {
+            lines.push(line);
+            true
+        })
+        .unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with("...[truncated]"));
+        assert!(lines[0].len() <= MAX_STDERR_LINE_BYTES + 20);
+        assert_eq!(lines[1], "next-line");
+    }
+
+    #[test]
     fn exit_tail_waits_for_final_stderr() {
         #[cfg(windows)]
         let mut child = Command::new("cmd")
@@ -253,19 +358,22 @@ mod tests {
             .spawn()
             .unwrap();
         let diagnostics = Arc::new(Mutex::new(Diagnostics::new(None)));
-        let stderr_reader = child
-            .stderr
-            .take()
-            .map(|stderr| spawn_stderr_reader(stderr, Arc::clone(&diagnostics)));
+        let reader_done = Arc::new((Mutex::new(false), Condvar::new()));
+        let stderr_reader = child.stderr.take().map(|stderr| {
+            spawn_stderr_reader(stderr, Arc::clone(&diagnostics), Arc::clone(&reader_done))
+        });
         child.wait().unwrap();
         let mut forward = OpenSshForward {
             child,
             exit_status: None,
             #[cfg(unix)]
             process_group: None,
+            #[cfg(windows)]
+            job: None,
             _askpass: None,
             diagnostics,
             stderr_reader,
+            reader_done,
             log_path: None,
         };
         let tail = forward.exit_stderr_tail();

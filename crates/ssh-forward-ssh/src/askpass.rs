@@ -43,7 +43,7 @@ fn create_script() -> Result<AskpassScript, SshError> {
     let path = std::env::temp_dir().join(format!("ssh-forward-{}-{nonce}.cmd", std::process::id()));
     std::fs::write(
         &path,
-        "@echo off\r\npowershell.exe -NoProfile -Command \"[Console]::Out.Write($env:SSH_FORWARD_PASSWORD)\"\r\n",
+        "@echo off\r\npowershell.exe -NoProfile -Command \"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);[Console]::Out.Write($env:SSH_FORWARD_PASSWORD)\"\r\n",
     )
     .map_err(SshError::Start)?;
     Ok(AskpassScript { path })

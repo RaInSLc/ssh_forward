@@ -155,6 +155,9 @@ pub(crate) fn export_sanitized_config(state: State<'_, AppState>) -> Result<Stri
         .clone();
     let mut config = load(&path).map_err(|error| error.to_string())?;
     for host in &mut config.hosts {
+        if host.auth.kind == AuthType::Password {
+            host.auth.kind = AuthType::SshAgent;
+        }
         host.auth.encrypted_password = None;
         host.auth.credential_id = None;
     }
@@ -162,18 +165,35 @@ pub(crate) fn export_sanitized_config(state: State<'_, AppState>) -> Result<Stri
 }
 
 pub(crate) fn parse_ssh_config(content: &str, home: &Path) -> Vec<SshConfigHostCandidate> {
+    let default_user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .ok()
+        .filter(|value| !value.trim().is_empty() && !value.trim().starts_with('-'))
+        .unwrap_or_else(|| "root".into());
+    let mut global_user: Option<String> = None;
+    let mut global_port: u16 = 22;
+    let mut global_identity: Option<String> = None;
+    let mut in_wildcard = false;
+
     let mut hosts = Vec::new();
     let mut current_aliases: Vec<String> = Vec::new();
     let mut hostname: Option<String> = None;
-    let mut port: u16 = 22;
+    let mut port: Option<u16> = None;
     let mut username: Option<String> = None;
     let mut identity: Option<String> = None;
 
+    fn unquote(raw: &str) -> &str {
+        raw.trim().trim_matches('"').trim_matches('\'').trim()
+    }
+
     let flush = |aliases: &mut Vec<String>,
                  hostname: &mut Option<String>,
-                 port: &mut u16,
+                 port: &mut Option<u16>,
                  username: &mut Option<String>,
                  identity: &mut Option<String>,
+                 global_user: &Option<String>,
+                 global_port: u16,
+                 global_identity: &Option<String>,
                  out: &mut Vec<SshConfigHostCandidate>| {
         for alias in aliases.drain(..) {
             if alias.contains('*') || alias.contains('?') || alias.starts_with('!') {
@@ -183,20 +203,23 @@ pub(crate) fn parse_ssh_config(content: &str, home: &Path) -> Vec<SshConfigHostC
             if target_host.starts_with('-') || target_host.is_empty() {
                 continue;
             }
-            let target_user = username.clone().unwrap_or_else(|| "root".into());
+            let target_user = username
+                .clone()
+                .or_else(|| global_user.clone())
+                .unwrap_or_else(|| default_user.clone());
             if target_user.starts_with('-') || target_user.is_empty() {
                 continue;
             }
             out.push(SshConfigHostCandidate {
                 name: alias,
                 hostname: target_host,
-                port: *port,
+                port: port.unwrap_or(global_port),
                 username: target_user,
-                private_key: identity.clone(),
+                private_key: identity.clone().or_else(|| global_identity.clone()),
             });
         }
         *hostname = None;
-        *port = 22;
+        *port = None;
         *username = None;
         *identity = None;
     };
@@ -208,12 +231,7 @@ pub(crate) fn parse_ssh_config(content: &str, home: &Path) -> Vec<SshConfigHostC
         }
         let mut parts = line.splitn(2, |ch: char| ch.is_whitespace() || ch == '=');
         let key = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-        let value = parts
-            .next()
-            .unwrap_or("")
-            .trim()
-            .trim_start_matches('=')
-            .trim();
+        let value = unquote(parts.next().unwrap_or("").trim().trim_start_matches('='));
         if value.is_empty() {
             continue;
         }
@@ -225,26 +243,48 @@ pub(crate) fn parse_ssh_config(content: &str, home: &Path) -> Vec<SshConfigHostC
                     &mut port,
                     &mut username,
                     &mut identity,
+                    &global_user,
+                    global_port,
+                    &global_identity,
                     &mut hosts,
                 );
-                current_aliases = value.split_whitespace().map(str::to_owned).collect();
+                let aliases: Vec<String> = value
+                    .split_whitespace()
+                    .map(|item| unquote(item).to_owned())
+                    .collect();
+                in_wildcard = aliases.iter().any(|item| item == "*");
+                current_aliases = aliases;
             }
-            "hostname" => hostname = Some(value.to_owned()),
+            "hostname" if !in_wildcard => hostname = Some(value.to_owned()),
             "port" => {
                 if let Ok(parsed) = value.parse::<u16>()
                     && parsed > 0
                 {
-                    port = parsed;
+                    if in_wildcard {
+                        global_port = parsed;
+                    } else {
+                        port = Some(parsed);
+                    }
                 }
             }
-            "user" => username = Some(value.to_owned()),
+            "user" => {
+                if in_wildcard {
+                    global_user = Some(value.to_owned());
+                } else {
+                    username = Some(value.to_owned());
+                }
+            }
             "identityfile" => {
                 let expanded = if let Some(rest) = value.strip_prefix("~/") {
                     home.join(rest).display().to_string()
                 } else {
                     value.to_owned()
                 };
-                identity = Some(expanded);
+                if in_wildcard {
+                    global_identity = Some(expanded);
+                } else {
+                    identity = Some(expanded);
+                }
             }
             _ => {}
         }
@@ -255,6 +295,9 @@ pub(crate) fn parse_ssh_config(content: &str, home: &Path) -> Vec<SshConfigHostC
         &mut port,
         &mut username,
         &mut identity,
+        &global_user,
+        global_port,
+        &global_identity,
         &mut hosts,
     );
     hosts

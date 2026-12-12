@@ -358,19 +358,24 @@ pub(crate) fn edit_tunnel(
 }
 
 #[tauri::command]
-pub(crate) fn delete_tunnel(name: String, state: State<'_, AppState>) -> Result<(), String> {
-    let _operation = state
-        .config_operation
-        .lock()
-        .map_err(|_| "配置操作锁不可用")?;
-    let (path, _, tunnel) = tunnel_by_name(&state, &name)?;
-    stop_by_id(&state, &tunnel.id)?;
-    remove_tunnel(&path, &name).map_err(|error| error.to_string())?;
-    remove_tunnel_logs(&path, &tunnel.id);
-    state
-        .config_generation
-        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    Ok(())
+pub(crate) async fn delete_tunnel(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = state
+            .config_operation
+            .lock()
+            .map_err(|_| "配置操作锁不可用")?;
+        let (path, _, tunnel) = tunnel_by_name(&state, &name)?;
+        stop_by_id(&state, &tunnel.id)?;
+        remove_tunnel(&path, &name).map_err(|error| error.to_string())?;
+        remove_tunnel_logs(&path, &tunnel.id);
+        state
+            .config_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|_| Err("删除 Tunnel 任务被取消".into()))
 }
 
 // 异步命令：手动启动内部的 wait_until_ready 最多等待 30 秒，
@@ -436,9 +441,14 @@ pub(crate) fn open_tunnel_in_browser(
 }
 
 #[tauri::command]
-pub(crate) fn stop_tunnel(name: String, state: State<'_, AppState>) -> Result<(), String> {
-    let (_, _, tunnel) = tunnel_by_name(&state, &name)?;
-    stop_by_id(&state, &tunnel.id)
+pub(crate) async fn stop_tunnel(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, _, tunnel) = tunnel_by_name(&state, &name)?;
+        stop_by_id(&state, &tunnel.id)
+    })
+    .await
+    .unwrap_or_else(|_| Err("停止 Tunnel 任务被取消".into()))
 }
 
 #[tauri::command]

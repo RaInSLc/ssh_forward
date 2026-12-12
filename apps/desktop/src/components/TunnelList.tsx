@@ -92,8 +92,8 @@ function Route({ model, compact = false }: { model: TunnelPresentation; compact?
     return <div className="table-route-cell"><span className="table-dest-desc">
       {model.sourceLabel} <code className="port-badge">{model.sourceAddress}</code>
     </span><span className="route-arrow">➔</span><span className="table-dest-desc">
-      {model.targetLabel} <code>{model.targetAddress}</code>
-    </span></div>;
+        {model.targetLabel} <code>{model.targetAddress}</code>
+      </span></div>;
   }
   return <div className="tunnel-route"><div className="route-desc">
     <span className="route-endpoint"><span>{model.sourceLabel}：</span><strong>{model.sourceAddress}</strong></span>
@@ -123,9 +123,9 @@ function ToggleButton({ model, props, compact = false }: {
   const stopping = model.canStop;
   const action = props.action;
   return <button className={`${compact ? "btn-sm " : ""}${stopping ? "btn-stop" : "btn-start"}`}
-    disabled={model.starting || model.stopping || (!stopping && !model.canStart)}
+    disabled={model.stopping || (!stopping && !model.canStart)}
     onClick={() => void action(stopping ? "stop_tunnel" : "start_tunnel", { name: model.tunnel.name })}>
-    {model.starting ? "启动中" : model.stopping ? "停止中" : model.reconnecting ? "取消重连" : stopping ? "停止" : model.paused ? "手动重试" : "启动"}
+    {model.starting ? "取消启动" : model.stopping ? "停止中" : model.reconnecting ? "取消重连" : stopping ? "停止" : model.paused ? "手动重试" : "启动"}
   </button>;
 }
 

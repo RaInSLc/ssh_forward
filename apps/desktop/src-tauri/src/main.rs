@@ -30,10 +30,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(
             |app, _arguments, _cwd| {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
+                tray::show_main_window(app);
             },
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())

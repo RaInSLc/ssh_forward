@@ -24,7 +24,7 @@ fn stop_all_tunnels(app: &AppHandle) {
     };
     crate::supervisor::clear_pending(&state);
     let forwards = if let Ok(mut runtime) = state.runtime.lock() {
-        let ids = runtime.running_ids();
+        let ids = runtime.active_ids();
         let mut collected = Vec::new();
         for id in ids {
             if let Some(forward) = runtime.cancel(&id) {

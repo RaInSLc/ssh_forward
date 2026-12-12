@@ -1,48 +1,19 @@
 use std::{
-    collections::{HashMap, VecDeque},
-    path::PathBuf,
+    collections::HashMap,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+        atomic::{AtomicBool, Ordering},
     },
-    thread,
     time::Instant,
 };
-
-use ssh_forward_ssh::OpenSshForward;
 
 const STABLE_CONNECTION_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(crate) use crate::runtime_support::{
-    ForwardControl, SupervisorHealth, TunnelStatus, cleanup_forwards, describe_exit, now_unix_ms,
-    retry_message, running_status, status, statuses_by_name, wait_until_ready,
+    AppState, ForwardControl, StartTicket, SupervisorHealth, TunnelStatus, cleanup_forwards,
+    describe_exit, now_unix_ms, retry_message, running_status, status, statuses_by_name,
+    wait_until_ready,
 };
-
-pub(crate) struct StartTicket {
-    generation: u64,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl StartTicket {
-    pub(crate) fn cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct AppState {
-    pub(crate) config_path: Arc<Mutex<PathBuf>>,
-    pub(crate) config_operation: Arc<Mutex<()>>,
-    pub(crate) runtime: Arc<Mutex<RuntimeStore<OpenSshForward>>>,
-    pub(crate) shutdown: Arc<AtomicBool>,
-    pub(crate) supervisor: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
-    pub(crate) start_workers: Arc<Mutex<Vec<thread::JoinHandle<()>>>>,
-    pub(crate) pending_starts:
-        Arc<Mutex<VecDeque<(String, crate::orchestration::StartSource, u64)>>>,
-    pub(crate) config_generation: Arc<AtomicU64>,
-    pub(crate) auto_start_epoch: Arc<AtomicU64>,
-    pub(crate) supervisor_health: Arc<Mutex<SupervisorHealth>>,
-}
 
 pub(crate) struct RuntimeStore<F> {
     entries: HashMap<String, RuntimeEntry<F>>,
@@ -66,6 +37,7 @@ enum RuntimePhase<F> {
         forward: Option<F>,
         since: Instant,
         started_at_ms: u64,
+        channel_warning: Option<String>,
     },
     Stopping,
     Reconnecting {
@@ -186,6 +158,7 @@ impl<F> RuntimeStore<F> {
                 forward: Some(forward),
                 since: now,
                 started_at_ms: now_unix_ms(),
+                channel_warning: None,
             };
             let open_browser = entry.open_on_ready;
             entry.open_on_ready = false;
@@ -223,6 +196,18 @@ impl<F> RuntimeStore<F> {
             entry.desired = false;
             entry.attempt = 0;
             entry.open_on_ready = false;
+            entry.phase = RuntimePhase::Stopped(None);
+        }
+    }
+
+    /// 配置变更导致自动启动/重连 ticket 过期时释放占位，但保留 desired=true 供按新配置重入队。
+    pub(crate) fn requeue_start(&mut self, id: &str, ticket: &StartTicket) {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return;
+        };
+        if matches!(&entry.phase, RuntimePhase::Starting { generation, .. } if *generation == ticket.generation)
+        {
+            ticket.cancelled.store(true, Ordering::Release);
             entry.phase = RuntimePhase::Stopped(None);
         }
     }
@@ -269,12 +254,35 @@ impl<F> RuntimeStore<F> {
             .collect()
     }
 
+    pub(crate) fn active_ids(&self) -> Vec<String> {
+        self.entries
+            .keys()
+            .filter(|id| self.is_active(id))
+            .cloned()
+            .collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn finish_probe(
         &mut self,
         id: &str,
         forward: F,
         result: Result<bool, String>,
         reason: String,
+        reconnect: bool,
+        now: Instant,
+    ) -> Option<F> {
+        self.finish_probe_with_warning(id, forward, result, reason, None, reconnect, now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finish_probe_with_warning(
+        &mut self,
+        id: &str,
+        forward: F,
+        result: Result<bool, String>,
+        reason: String,
+        channel_warning: Option<String>,
         reconnect: bool,
         now: Instant,
     ) -> Option<F> {
@@ -297,11 +305,13 @@ impl<F> RuntimeStore<F> {
                 };
                 if now.saturating_duration_since(since) >= STABLE_CONNECTION_WINDOW {
                     entry.attempt = 0;
+                    entry.reconnect_count = 0;
                 }
                 entry.phase = RuntimePhase::Running {
                     forward: Some(forward),
                     since,
                     started_at_ms,
+                    channel_warning,
                 };
                 None
             }
@@ -362,9 +372,15 @@ impl<F> RuntimeStore<F> {
     pub(crate) fn status(&self, id: &str) -> Option<TunnelStatus> {
         self.entries.get(id).map(|entry| match &entry.phase {
             RuntimePhase::Starting { .. } => status("starting", None, None),
-            RuntimePhase::Running { started_at_ms, .. } => {
-                running_status(*started_at_ms, entry.reconnect_count)
-            }
+            RuntimePhase::Running {
+                started_at_ms,
+                channel_warning,
+                ..
+            } => running_status(
+                *started_at_ms,
+                entry.reconnect_count,
+                channel_warning.clone(),
+            ),
             RuntimePhase::Stopping => status("stopping", None, None),
             RuntimePhase::Reconnecting { due, reason, alert } => status(
                 "reconnecting",

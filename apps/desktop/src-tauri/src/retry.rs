@@ -26,6 +26,7 @@ pub(crate) fn classify_error(error: &str) -> ErrorClass {
         "administratively prohibited",
         "port forwarding is disabled",
         "address already in use",
+        "is already in use or cannot be bound",
         "cannot listen to port",
         "bind: address in use",
         "remote port forwarding failed",
@@ -75,17 +76,16 @@ impl AlertKind {
     }
 }
 
-/// 对异常信息做弹窗用途的细分类。优先级：对端服务丢失 > SSH 无法连接 > 网络异常。
+/// 对异常信息做弹窗用途的细分类。优先级：通道/远端服务失败 > SSH 无法连接 > 网络异常。
 pub(crate) fn alert_kind(error: &str) -> AlertKind {
     let message = error.to_ascii_lowercase();
     let remote_service = [
-        "connection refused",
         "channel open failed",
         "open failed: connect failed",
+        "open failed",
         "administratively prohibited",
         "port forwarding is disabled",
         "remote port forwarding failed",
-        "channel .*: connect failed",
         "connect failed",
         "dial tcp",
     ];
@@ -96,6 +96,8 @@ pub(crate) fn alert_kind(error: &str) -> AlertKind {
         return AlertKind::RemoteServiceDown;
     }
     let ssh_unreachable = [
+        "connection refused",
+        "connect to host",
         "connection timed out",
         "connection timeout",
         "no route to host",
@@ -171,6 +173,10 @@ mod tests {
                 "channel 2: open failed: connect failed: Connection refused",
                 AlertKind::RemoteServiceDown,
             ),
+            (
+                "ssh: connect to host example.test port 22: Connection refused",
+                AlertKind::SshUnreachable,
+            ),
             ("connect failed", AlertKind::RemoteServiceDown),
             ("Connection timed out", AlertKind::SshUnreachable),
             ("No route to host", AlertKind::SshUnreachable),
@@ -217,6 +223,10 @@ mod tests {
             ),
             ("Bad forwarding specification", ErrorClass::Permanent),
             ("bind: Address already in use", ErrorClass::Permanent),
+            (
+                "local port 127.0.0.1:8080 is already in use or cannot be bound",
+                ErrorClass::Permanent,
+            ),
             // 反向转发的远端绑定失败：ExitOnForwardFailure=yes 下进程直接退出，
             // 重试只会重复同一个失败，必须判为永久错误立即暂停。
             (

@@ -3,7 +3,10 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Mutex,
 };
+
+static KNOWN_HOSTS_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(windows)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -175,6 +178,9 @@ pub(crate) fn platform_name() -> &'static str {
 }
 
 pub(crate) fn prefetch_host_key(host: &Host, known_hosts: &Path) -> Result<(), String> {
+    let _guard = KNOWN_HOSTS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let hostname = normalized_hostname(&host.hostname);
     let lookup_name = host_key_lookup_name(&hostname, host.port);
     let mut lookup = Command::new("ssh-keygen");

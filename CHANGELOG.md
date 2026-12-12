@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.34] - 2026-12-12
+
+### Fixed
+- **P1 核心转发链路与稳定性全面修复**：
+  - **反向转发就绪与取消**：将 `-R` 反向转发就绪等待从固定 12–30 秒缩短至最多 1.5 秒稳定窗口；前端 `starting` 状态支持直接点击「取消启动」。
+  - **托盘全部停止覆盖所有活跃状态**：托盘「停止全部转发」由仅停 `Running` 改为遍历全部活跃条目（含 `Starting` / `Reconnecting`）。
+  - **保存配置不再永久打断自动启动/重连**：非手动来源遇到 `config_generation` 变更时释放旧占位并保留 `desired=true` 自动按新 generation 重入队，不再静默永久关闭重连。
+  - **Windows 进程树回收与非阻塞停止**：每隧道启用独立 `ScopedProcessJob`（停止时终止 `ssh` 及 `ProxyCommand` 全部后代）；`stderr` 读取线程 join 增加 1.5 秒超时后 detach；`stop_tunnel` 与 `delete_tunnel` 改为异步 `spawn_blocking` 不阻塞主线程。
+  - **密钥向导支持非密码主机切换**：仅当前认证为 `Password` 时要求确认删除密码，修复 SSH Agent / 私钥主机第 5 步无法切换的问题。
+  - **告警精准分类与本地通道故障感知**：SSH 端口被拒归入 `SshUnreachable`（不再误报 `RemoteServiceDown`）；`-L` 本地转发运行中监听 `open failed / connect failed` 并透出通道告警；本地端口占用文案归入永久错误立即暂停。
+- **P2/P3 安全、并发与一致性加固**：
+  - `custom_options` 按任意空白（含 `\t`）切分并拦截 `LocalCommand` / `PermitLocalCommand` / `RemoteCommand`；`stderr` 单行截断上限 4096 字节；`known_hosts` 预取加进程内互斥锁去重。
+  - 脱敏导出将密码主机切换为 `ssh_agent` 占位保证可再导入；`key_provisioning` 自动展开 `~/` 私钥路径；`~/.ssh/config` 解析支持 `Host *` 全局默认值、去引号与当前系统用户名；Windows askpass 显式 UTF-8 输出；`single_instance` 回调调用 `show_main_window` 支持托盘唤起；稳定连接满 30 秒清零 `reconnect_count`；前端新增 `ErrorBoundary` 防止白屏。
+
 ## [0.1.33] - 2026-12-11
 
 ### Fixed

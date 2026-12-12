@@ -196,6 +196,11 @@ fn probe_running(state: &AppState, config: &Config) {
             continue;
         };
         let result = forward.running();
+        let channel_warning = if matches!(result, Ok(true)) {
+            forward.channel_warning()
+        } else {
+            None
+        };
         let stderr = if matches!(result, Ok(false)) {
             forward.exit_stderr_tail()
         } else {
@@ -208,7 +213,15 @@ fn probe_running(state: &AppState, config: &Config) {
             .find(|tunnel| tunnel.id == id)
             .is_some_and(|tunnel| tunnel.enabled && tunnel.auto_reconnect);
         let returned = state.runtime.lock().ok().and_then(|mut runtime| {
-            runtime.finish_probe(&id, forward, result, reason, reconnect, Instant::now())
+            runtime.finish_probe_with_warning(
+                &id,
+                forward,
+                result,
+                reason,
+                channel_warning,
+                reconnect,
+                Instant::now(),
+            )
         });
         if let Some(mut forward) = returned {
             let _ = forward.stop_forward();
@@ -248,6 +261,11 @@ fn start_due_retries(state: &AppState, generation: u64) {
     }
 }
 
+pub(crate) fn requeue_for_current_generation(state: &AppState, id: String, source: StartSource) {
+    let generation = state.config_generation.load(Ordering::Acquire);
+    enqueue_start(state, id, source, generation);
+}
+
 fn enqueue_start(state: &AppState, id: String, source: StartSource, generation: u64) {
     let mut pending = match state.pending_starts.lock() {
         Ok(pending) => pending,
@@ -281,10 +299,15 @@ fn dispatch_pending(state: &AppState) {
         let Some((id, source, generation)) = request else {
             break;
         };
-        if generation != state.config_generation.load(Ordering::Acquire) {
+        let current_generation = state.config_generation.load(Ordering::Acquire);
+        let effective_generation = if generation == current_generation {
+            generation
+        } else if source != StartSource::Manual {
+            current_generation
+        } else {
             continue;
-        }
-        if let Some(handle) = spawn_start(state.clone(), id, source, generation) {
+        };
+        if let Some(handle) = spawn_start(state.clone(), id, source, effective_generation) {
             workers.push(handle);
         }
     }
@@ -345,14 +368,16 @@ mod tests {
 
     #[test]
     fn auto_start_filters_disabled_tunnels_and_hosts() {
-        let mut config = Config::default();
-        config.hosts = vec![host("enabled", true), host("disabled", false)];
-        config.tunnels = vec![
-            tunnel("yes", "enabled", true, true),
-            tunnel("manual", "enabled", false, true),
-            tunnel("off", "enabled", true, false),
-            tunnel("host-off", "disabled", true, true),
-        ];
+        let config = Config {
+            hosts: vec![host("enabled", true), host("disabled", false)],
+            tunnels: vec![
+                tunnel("yes", "enabled", true, true),
+                tunnel("manual", "enabled", false, true),
+                tunnel("off", "enabled", true, false),
+                tunnel("host-off", "disabled", true, true),
+            ],
+            ..Config::default()
+        };
         assert_eq!(auto_start_ids(&config), vec!["yes"]);
     }
 

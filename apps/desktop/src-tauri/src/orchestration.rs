@@ -74,9 +74,7 @@ pub(crate) fn start_by_id(
         None => return Ok(()),
     };
     if generation_changed(state, expected_generation) {
-        if let Ok(mut runtime) = state.runtime.lock() {
-            runtime.cancel_start(tunnel_id, &ticket);
-        }
+        release_stale_start(state, tunnel_id, source, &ticket);
         return Ok(());
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -86,9 +84,7 @@ pub(crate) fn start_by_id(
     match result {
         Ok(mut forward) => {
             if generation_changed(state, expected_generation) {
-                if let Ok(mut runtime) = state.runtime.lock() {
-                    runtime.cancel_start(tunnel_id, &ticket);
-                }
+                release_stale_start(state, tunnel_id, source, &ticket);
                 let _ = forward.stop_forward();
                 return Ok(());
             }
@@ -111,9 +107,7 @@ pub(crate) fn start_by_id(
         }
         Err(error) => {
             if generation_changed(state, expected_generation) {
-                if let Ok(mut runtime) = state.runtime.lock() {
-                    runtime.cancel_start(tunnel_id, &ticket);
-                }
+                release_stale_start(state, tunnel_id, source, &ticket);
                 return Ok(());
             }
             if let Ok(mut runtime) = state.runtime.lock() {
@@ -128,6 +122,24 @@ pub(crate) fn start_by_id(
             Err(error)
         }
     }
+}
+
+fn release_stale_start(
+    state: &AppState,
+    tunnel_id: &str,
+    source: StartSource,
+    ticket: &StartTicket,
+) {
+    if source == StartSource::Manual {
+        if let Ok(mut runtime) = state.runtime.lock() {
+            runtime.cancel_start(tunnel_id, ticket);
+        }
+        return;
+    }
+    if let Ok(mut runtime) = state.runtime.lock() {
+        runtime.requeue_start(tunnel_id, ticket);
+    }
+    crate::supervisor::requeue_for_current_generation(state, tunnel_id.to_owned(), source);
 }
 
 fn generation_changed(state: &AppState, expected: Option<u64>) -> bool {

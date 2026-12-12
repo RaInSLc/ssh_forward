@@ -405,7 +405,7 @@ describe("隧道状态与展示模型", () => {
     expect((within(tunnelCard()).getByRole("button", { name: "启动" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("starting 在双视图显示启动中且单项按钮不可再次启动", async () => {
+  it("starting 在双视图显示启动中状态并允许点击取消启动", async () => {
     const snapshot = { ...makeSnapshot([makeRemoteTunnel()]), statuses: { "expose-web": { state: "starting" } } };
     invoke.mockImplementation(async (command: string) => command === "get_snapshot" ? snapshot : undefined);
     render(<App />);
@@ -414,11 +414,12 @@ describe("隧道状态与展示模型", () => {
     expect(tunnelCard().querySelector(".status")?.textContent).toBe("启动中");
     expect(tunnelTable().querySelector(".status")?.textContent).toBe("启动中");
     const buttons = [
-      within(tunnelCard()).getByRole("button", { name: "启动中" }),
-      within(tunnelTable()).getByRole("button", { name: "启动中" }),
+      within(tunnelCard()).getByRole("button", { name: "取消启动" }),
+      within(tunnelTable()).getByRole("button", { name: "取消启动" }),
     ] as HTMLButtonElement[];
-    expect(buttons.every((button) => button.disabled)).toBe(true);
+    expect(buttons.every((button) => !button.disabled)).toBe(true);
     fireEvent.click(buttons[0]);
+    await waitFor(() => expect(invoke.mock.calls.some(([command]) => command === "stop_tunnel")).toBe(true));
     expect(invoke.mock.calls.some(([command]) => command === "start_tunnel")).toBe(false);
   });
 

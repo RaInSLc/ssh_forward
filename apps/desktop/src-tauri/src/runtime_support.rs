@@ -1,15 +1,46 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     net::{TcpStream, ToSocketAddrs},
-    sync::atomic::Ordering,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use serde::Serialize;
 use ssh_forward_config::{Config, Tunnel, TunnelType};
 use ssh_forward_ssh::OpenSshForward;
 
-use serde::Serialize;
+use crate::runtime::RuntimeStore;
+
+pub(crate) struct StartTicket {
+    pub(crate) generation: u64,
+    pub(crate) cancelled: Arc<AtomicBool>,
+}
+
+impl StartTicket {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct AppState {
+    pub(crate) config_path: Arc<Mutex<PathBuf>>,
+    pub(crate) config_operation: Arc<Mutex<()>>,
+    pub(crate) runtime: Arc<Mutex<RuntimeStore<OpenSshForward>>>,
+    pub(crate) shutdown: Arc<AtomicBool>,
+    pub(crate) supervisor: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
+    pub(crate) start_workers: Arc<Mutex<Vec<thread::JoinHandle<()>>>>,
+    pub(crate) pending_starts:
+        Arc<Mutex<VecDeque<(String, crate::orchestration::StartSource, u64)>>>,
+    pub(crate) config_generation: Arc<AtomicU64>,
+    pub(crate) auto_start_epoch: Arc<AtomicU64>,
+    pub(crate) supervisor_health: Arc<Mutex<SupervisorHealth>>,
+}
 
 #[derive(Clone, Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -31,12 +62,13 @@ pub(crate) struct TunnelStatus {
     pub(crate) reconnect_count: Option<u32>,
 }
 
-use crate::runtime::{AppState, RuntimeStore, StartTicket};
-
 pub(crate) trait ForwardControl {
     fn running(&mut self) -> Result<bool, String>;
     fn stop_forward(&mut self) -> Result<(), String>;
     fn exit_stderr_tail(&mut self) -> Vec<String>;
+    fn channel_warning(&self) -> Option<String> {
+        None
+    }
 }
 
 impl ForwardControl for OpenSshForward {
@@ -49,10 +81,14 @@ impl ForwardControl for OpenSshForward {
     fn exit_stderr_tail(&mut self) -> Vec<String> {
         self.exit_stderr_tail()
     }
+    fn channel_warning(&self) -> Option<String> {
+        self.recent_channel_warning()
+    }
 }
 
 const READY_POLL: Duration = Duration::from_millis(40);
 const READY_TIMEOUT_MAX: Duration = Duration::from_secs(30);
+const REMOTE_READY_WINDOW: Duration = Duration::from_millis(1500);
 
 pub(crate) fn describe_exit(config: &Config, tunnel_id: &str, stderr: &[String]) -> String {
     if !stderr.is_empty() {
@@ -96,7 +132,12 @@ pub(crate) fn wait_until_ready<F: ForwardControl>(
 ) -> Result<(), String> {
     let timeout = Duration::from_secs(u64::from(connect_timeout_seconds).saturating_add(2))
         .min(READY_TIMEOUT_MAX);
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now()
+        + if tunnel.kind == TunnelType::Remote {
+            timeout.min(REMOTE_READY_WINDOW)
+        } else {
+            timeout
+        };
     loop {
         if ticket.cancelled() {
             return Err("Tunnel 启动已取消".into());
@@ -201,10 +242,14 @@ pub(crate) fn status(
     }
 }
 
-pub(crate) fn running_status(started_at_ms: u64, reconnect_count: u32) -> TunnelStatus {
+pub(crate) fn running_status(
+    started_at_ms: u64,
+    reconnect_count: u32,
+    warning: Option<String>,
+) -> TunnelStatus {
     TunnelStatus {
         state: "running".into(),
-        message: None,
+        message: warning,
         alert_kind: None,
         started_at_ms: Some(started_at_ms),
         reconnect_count: (reconnect_count > 0).then_some(reconnect_count),
