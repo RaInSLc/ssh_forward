@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.40] - 2026-12-25
+
+### Fixed
+- **修复 Windows 系统终端闪退与无错误回显问题**：改用 `powershell.exe`（`CREATE_NEW_CONSOLE`）提供真实交互式控制台 TTY，并通过 `System.Diagnostics.ProcessStartInfo`（`UseShellExecute = $false`）向 `ssh` 精确传递 MSVC 转义参数与 DPAPI/跳板环境变量；非零退出时自动暂停等待回车，保留完整 OpenSSH 报错信息。
+
 ## [0.1.39] - 2026-12-25
 
 ### Fixed

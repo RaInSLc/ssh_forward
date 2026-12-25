@@ -46,10 +46,11 @@ fn open_host_terminal_sync(state: &AppState, name: &str) -> Result<String, Strin
             jump_host,
             known_hosts: Some(&known_hosts),
         };
-        let mut command = spec
+        let command = spec
             .prepare(Vec::new(), None, &[])
             .map_err(|error| format!("准备 SSH 终端连接失败：{error}"))?;
-        spawn_managed_windows_console(&mut command)?;
+        let title = format_terminal_title(host);
+        spawn_managed_windows_console(&title, &command)?;
         return Ok(format!(
             "已在系统终端中打开「{}」（已通过安全凭据自动认证）",
             host.name
@@ -114,17 +115,86 @@ fn format_terminal_title(host: &Host) -> String {
 }
 
 #[cfg(windows)]
-fn spawn_managed_windows_console(command: &mut Command) -> Result<(), String> {
+fn spawn_managed_windows_console(title: &str, prepared: &Command) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    const TERM_TITLE_ENV: &str = "SSH_FORWARD_TERM_TITLE";
+    const TERM_CMDLINE_ENV: &str = "SSH_FORWARD_TERM_CMDLINE";
+    const LAUNCH_SCRIPT: &str = "$Host.UI.RawUI.WindowTitle = $env:SSH_FORWARD_TERM_TITLE; \
+$cmd = $env:SSH_FORWARD_TERM_CMDLINE; \
+Remove-Item Env:SSH_FORWARD_TERM_TITLE, Env:SSH_FORWARD_TERM_CMDLINE -ErrorAction SilentlyContinue; \
+$psi = New-Object System.Diagnostics.ProcessStartInfo 'ssh'; \
+$psi.Arguments = $cmd; \
+$psi.UseShellExecute = $false; \
+$p = [System.Diagnostics.Process]::Start($psi); \
+$p.WaitForExit(); \
+if ($p.ExitCode -ne 0) { Write-Host ''; Write-Host \"[SSH 已退出，退出码: $($p.ExitCode)]\" -ForegroundColor Yellow; Read-Host '按回车键关闭窗口' | Out-Null }";
 
-    // 直接继承进程内 DPAPI 密文环境变量与内部跳板代理，不经过 wt.exe 单实例转发（否则会丢失自定义环境变量）。
-    command
+    let cmdline = format_windows_cmdline(
+        &prepared
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+    );
+    let mut ps = Command::new("powershell.exe");
+    ps.args(["-NoLogo", "-NoProfile", "-Command", LAUNCH_SCRIPT]);
+    for (key, value) in prepared.get_envs() {
+        match value {
+            Some(val) => {
+                ps.env(key, val);
+            }
+            None => {
+                ps.env_remove(key);
+            }
+        }
+    }
+    ps.env(TERM_TITLE_ENV, title)
+        .env(TERM_CMDLINE_ENV, cmdline)
         .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
         .map(drop)
-        .map_err(|error| format!("启动系统终端失败（请确认系统已安装 OpenSSH 客户端）：{error}"))
+        .map_err(|error| format!("启动系统终端失败：{error}"))
+}
+
+#[allow(dead_code)]
+fn format_windows_cmdline(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| quote_windows_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[allow(dead_code)]
+fn quote_windows_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|ch| matches!(ch, ' ' | '\t' | '"')) {
+        return arg.to_owned();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(windows)]
@@ -257,5 +327,18 @@ mod tests {
     fn posix_quoting_escapes_single_quotes_safely() {
         let quoted = format_posix_ssh_command(&["-i".into(), "/tmp/a'b/id_ed25519".into()]);
         assert_eq!(quoted, "ssh '-i' '/tmp/a'\\''b/id_ed25519'");
+    }
+
+    #[test]
+    fn windows_cmdline_quotes_spaces_and_embedded_quotes_for_create_process() {
+        let cmdline = format_windows_cmdline(&[
+            "-o".into(),
+            "ProxyCommand=\"C:\\path with spaces\\app.exe\" --ssh-forward-internal-proxy".into(),
+            "user@10.0.0.1".into(),
+        ]);
+        assert_eq!(
+            cmdline,
+            "-o \"ProxyCommand=\\\"C:\\path with spaces\\app.exe\\\" --ssh-forward-internal-proxy\" user@10.0.0.1"
+        );
     }
 }
