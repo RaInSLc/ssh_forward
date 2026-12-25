@@ -14,6 +14,7 @@ mod runtime;
 mod runtime_support;
 mod snapshot;
 mod supervisor;
+mod terminal;
 mod tray;
 
 use std::{
@@ -107,6 +108,7 @@ fn main() {
             host_tools::test_host_connection,
             host_tools::import_ssh_config_hosts,
             host_tools::export_sanitized_config,
+            terminal::open_host_terminal,
             commands::check_ssh_key_tools,
             commands::prepare_ssh_key,
             commands::deploy_host_public_key,

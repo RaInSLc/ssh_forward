@@ -414,6 +414,11 @@ export default function App() {
     try { setUpdateMessage("正在重启应用..."); await invoke("restart_app"); }
     catch (error) { setUpdateMessage(`重启失败: ${String(error)}`); }
   };
+  const openHostTerminal = async (host: Host) => {
+    try { const message = await invoke<string>("open_host_terminal", { name: host.name });
+      snapshotNoticeActive.current = false; setNotice(message); }
+    catch (error) { snapshotNoticeActive.current = false; setNotice(String(error)); }
+  };
 
   const conflict = tunnelForm.kind === "remote" ? undefined : tunnels.find((item) =>
     item.enabled && item.type !== "remote" && item.name !== tunnelEditing
@@ -424,7 +429,8 @@ export default function App() {
 
   return <main><Sidebar hosts={hosts} advancedMode={advancedMode} notice={notice} supervisor={snapshot?.supervisor}
     scheduler={snapshot?.scheduler} path={snapshot?.path}
-    version={appVersion} hasUpdate={Boolean(updateAvailable)} openHost={openHost} openSettings={() => { settingsDirty.current = false;
+    version={appVersion} hasUpdate={Boolean(updateAvailable)} openHost={openHost} openHostTerminal={openHostTerminal}
+    openSettings={() => { settingsDirty.current = false;
       if (snapshot) { setSettingsForm(settingsFromSnapshot(snapshot.config.settings)); setConfigPath(snapshot.path); }
       setConfigMessage(""); setPanel("settings"); }}
     openAbout={() => setAboutOpen(true)} />

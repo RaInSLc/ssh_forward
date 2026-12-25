@@ -289,3 +289,40 @@ fn remote_forward_reports_success_only_for_the_requested_binding() {
     );
     assert!(diagnostics.remote_forward_confirmed());
 }
+
+#[test]
+fn interactive_ssh_arguments_omit_batch_and_forwarding_and_never_leak_passwords() {
+    let settings = Settings::default();
+    let mut jump = sample_host();
+    jump.id = "jump-id".into();
+    jump.name = "bastion".into();
+    jump.username = "ops".into();
+    jump.hostname = "10.0.0.1".into();
+    jump.port = 2222;
+
+    let mut host = sample_host();
+    host.auth.kind = AuthType::Password;
+    host.auth.encrypted_password = Some("dpapi-secret-blob".into());
+    host.jump_host_id = Some(jump.id.clone());
+
+    let args = crate::interactive_ssh_arguments(
+        &settings,
+        &host,
+        Some(&jump),
+        Some(Path::new("z:/ssh_forward/known_hosts")),
+    );
+    assert!(!args.iter().any(|arg| arg == "-N"));
+    assert!(!args.iter().any(|arg| arg.contains("BatchMode")));
+    assert!(!args.iter().any(|arg| arg.contains("ExitOnForwardFailure")));
+    assert!(!args.iter().any(|arg| arg.contains("dpapi-secret-blob")));
+    assert!(args.iter().any(|arg| arg == "PubkeyAuthentication=no"));
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "-J" && pair[1] == "ops@10.0.0.1:2222")
+    );
+    assert!(
+        args.iter()
+            .any(|arg| arg.starts_with("UserKnownHostsFile="))
+    );
+    assert_eq!(args.last().map(String::as_str), Some("alice@example.test"));
+}

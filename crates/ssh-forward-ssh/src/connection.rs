@@ -200,6 +200,94 @@ pub(crate) fn connection_arguments(
     arguments
 }
 
+/// 构建用于系统外部终端交互式登录的 OpenSSH 参数。
+///
+/// 绝不传递密码明文/密文，不附加 `-N` / `BatchMode=yes` / 转发端口参数，
+/// 复用全局保活、`known_hosts` 隔离、跳板机、私钥与自定义选项。
+pub fn interactive_ssh_arguments(
+    settings: &Settings,
+    host: &Host,
+    jump_host: Option<&Host>,
+    known_hosts: Option<&Path>,
+) -> Vec<String> {
+    let mut arguments = Vec::new();
+    for value in [
+        format!("ConnectTimeout={}", settings.connect_timeout_seconds),
+        format!(
+            "StrictHostKeyChecking={}",
+            settings.host_key_policy.openssh_value()
+        ),
+        format!(
+            "ServerAliveInterval={}",
+            settings.server_alive_interval_seconds
+        ),
+        format!("ServerAliveCountMax={}", settings.server_alive_count_max),
+        format!(
+            "TCPKeepAlive={}",
+            if settings.tcp_keep_alive { "yes" } else { "no" }
+        ),
+    ] {
+        option(&mut arguments, &value);
+    }
+    if let Some(path) = known_hosts {
+        option(&mut arguments, &file_option("UserKnownHostsFile", path));
+        option(&mut arguments, "GlobalKnownHostsFile=none");
+    }
+    if let Some(jump) = jump_host {
+        let jump_target = format!(
+            "{}@{}:{}",
+            jump.username,
+            bracket_ipv6(&jump.hostname),
+            jump.port
+        );
+        arguments.extend(["-J".into(), jump_target]);
+    }
+    if host.auth.kind == AuthType::Password {
+        option(
+            &mut arguments,
+            "PreferredAuthentications=keyboard-interactive,password",
+        );
+        option(&mut arguments, "PubkeyAuthentication=no");
+    }
+    let key = (host.auth.kind == AuthType::PrivateKey)
+        .then(|| host.auth.private_key.as_deref().map(Path::new))
+        .flatten();
+    if host.identities_only.unwrap_or(key.is_some()) {
+        option(&mut arguments, "IdentitiesOnly=yes");
+    }
+    if let Some(key) = key {
+        arguments.extend(["-i".into(), key.to_string_lossy().into_owned()]);
+    }
+    if let Some(cert) = &host.certificate_file
+        && !cert.trim().is_empty()
+    {
+        option(
+            &mut arguments,
+            &file_option("CertificateFile", Path::new(cert)),
+        );
+    }
+    if host.compression.unwrap_or(settings.compression) {
+        arguments.push("-C".into());
+    }
+    if let Some(proxy) = &host.proxy_command
+        && !proxy.trim().is_empty()
+    {
+        option(&mut arguments, &format!("ProxyCommand={proxy}"));
+    }
+    for value in host.custom_options.iter().map(|value| value.trim()) {
+        if !value.is_empty() {
+            option(&mut arguments, value);
+        }
+    }
+    arguments.extend([
+        "-p".into(),
+        host.port.to_string(),
+        "--".into(),
+        format!("{}@{}", host.username, bracket_ipv6(&host.hostname)),
+    ]);
+    arguments
+}
+
 fn file_option(name: &str, path: &Path) -> String {
     let path = path.to_string_lossy().replace('%', "%%");
     #[cfg(windows)]

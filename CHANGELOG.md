@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.38] - 2026-12-25
+
+### Added
+- **一键打开系统终端**：在左侧服务器列表新增「终端」入口与 `open_host_terminal` 命令，复用已配置的服务器地址、端口、用户名、私钥、跳板机（`-J`）与隔离 `known_hosts` 直接拉起系统原生终端（Windows 优先 Windows Terminal `wt.exe`，回退独立控制台 `ssh`；macOS 使用 Terminal.app；Linux 探测系统终端）。密码认证主机绝不向外部终端传递明文/密文密码，由原生 `ssh` 交互提示输入。
+
 ## [0.1.37] - 2026-12-25
 
 ### Added

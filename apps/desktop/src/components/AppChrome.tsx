@@ -2,11 +2,12 @@ import type { Host, Theme, ViewMode } from "../types";
 import type { SortMode } from "../tunnelUsage";
 
 export function Sidebar({ hosts, advancedMode, supervisor, scheduler, path, version, hasUpdate,
-  openHost, openSettings, openAbout }: {
+  openHost, openHostTerminal, openSettings, openAbout }: {
   hosts: Host[]; advancedMode: boolean; notice: string; path?: string; version: string; hasUpdate?: boolean;
   supervisor?: { state: "running" | "stopped" | "failed"; message?: string };
   scheduler?: { active: number; pending: number; limit: number };
-  openHost: (host?: Host) => void; openSettings: () => void; openAbout: () => void;
+  openHost: (host?: Host) => void; openHostTerminal: (host: Host) => Promise<void>;
+  openSettings: () => void; openAbout: () => void;
 }) {
   return <aside>
     <div className="brand"><span>SF</span><div><strong>SSH Forward</strong>
@@ -15,11 +16,16 @@ export function Sidebar({ hosts, advancedMode, supervisor, scheduler, path, vers
     <div className="sidebar-section-header"><p className="eyebrow">HOSTS / 服务器列表</p>
       <button className="icon-btn" aria-label="添加服务器" title="添加服务器" onClick={() => openHost()}>+</button>
     </div>
-    <div className="host-list">{hosts.map((host) => <button className="host-row" key={host.id} onClick={() => openHost(host)}>
-      <i aria-hidden="true" className={host.enabled ? undefined : "disabled"}></i>
-      <span><b>{host.name}</b><small>{host.username}@{host.hostname}:{host.port}</small>
-      {advancedMode && host.jump_host_id && <span className="mini-badge">跳板机</span>}</span>
-    </button>)}
+    <div className="host-list">{hosts.map((host) => <div className="host-row-item" key={host.id}>
+      <button className="host-row" onClick={() => openHost(host)}>
+        <i aria-hidden="true" className={host.enabled ? undefined : "disabled"}></i>
+        <span><b>{host.name}</b><small>{host.username}@{host.hostname}:{host.port}</small>
+        {advancedMode && host.jump_host_id && <span className="mini-badge">跳板机</span>}</span>
+      </button>
+      <button type="button" className="host-terminal-btn"
+        title={host.enabled ? `在系统终端中 SSH 连接 ${host.name}` : "服务器已禁用"}
+        disabled={!host.enabled} onClick={() => void openHostTerminal(host)}>终端</button>
+    </div>)}
     {!hosts.length && <div className="empty-sidebar">点击下方按钮添加首个 SSH 服务器</div>}</div>
     <button className="outline add-host-btn" onClick={() => openHost()}>+ 添加服务器</button>
     <button className="settings-link-btn" onClick={openSettings}>全局网络与保活设置</button>

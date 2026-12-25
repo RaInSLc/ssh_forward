@@ -17,7 +17,7 @@ use ssh_forward_config::{Host, Settings, Tunnel};
 use thiserror::Error;
 
 pub use arguments::check_local_port;
-pub use connection::ConnectionSpec;
+pub use connection::{ConnectionSpec, interactive_ssh_arguments};
 pub use logging::rotated_log_path;
 pub use process::{OpenSshForward, SshExitReport};
 #[cfg(windows)]

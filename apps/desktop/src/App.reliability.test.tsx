@@ -252,4 +252,17 @@ describe("交互可靠性", () => {
     const call = invoke.mock.calls.find(([command]) => command === "edit_host");
     expect(call?.[1].input.enabled).toBe(false);
   });
+
+  it("点击服务器终端按钮调用 open_host_terminal 并展示提示", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_snapshot") return snapshot([]);
+      if (command === "open_host_terminal") return "已在 Windows Terminal 中打开「server」终端";
+      return undefined;
+    });
+    render(<App />); await waitForHost();
+    const list = document.querySelector(".host-list") as HTMLElement;
+    fireEvent.click(within(list).getByRole("button", { name: "终端" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_host_terminal", { name: "server" }));
+    expect(await screen.findByText(/Windows Terminal/)).toBeTruthy();
+  });
 });

@@ -222,8 +222,13 @@ aside footer,
   overflow-y: auto;
   overflow-x: hidden;
 }
+.host-row-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 .host-row {
-  width: 100%;
+  flex: 1;
   min-width: 0;
   display: flex;
   gap: 9px;
@@ -233,6 +238,29 @@ aside footer,
   color: inherit;
   text-align: left;
   background: transparent;
+}
+.host-terminal-btn {
+  flex: 0 0 auto;
+  padding: 4px 7px;
+  font-size: 11px;
+  border: 1px solid #d5e0ee;
+  border-radius: 6px;
+  background: transparent;
+  color: #465874;
+}
+.host-terminal-btn:hover:not(:disabled) {
+  background: #eef4fc;
+  color: #1c5ed6;
+  border-color: #b7cef4;
+}
+:root[data-theme="dark"] .host-terminal-btn {
+  border-color: #2b3c57;
+  color: #9bb0cf;
+}
+:root[data-theme="dark"] .host-terminal-btn:hover:not(:disabled) {
+  background: #1b2a40;
+  color: #8ab4ff;
+  border-color: #3a5680;
 }
 .host-row:hover {
   background: #eef4fc;
