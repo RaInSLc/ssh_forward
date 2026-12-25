@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.39] - 2026-12-25
+
+### Fixed
+- **系统终端自动带入已保存密码与跳板凭据（Windows）**：当服务器或关联跳板机使用 Windows DPAPI 加密密码（或跳板机使用独立私钥）时，「终端」入口改用 `ConnectionSpec::prepare` 复用内置 `SSH_ASKPASS` 与内部跳板代理，以独立控制台进程（`CREATE_NEW_CONSOLE`）直接继承密文环境变量，实现跳板机与目标机全自动登录且全程不向命令行、磁盘或历史记录暴露明文密码。
+
 ## [0.1.38] - 2026-12-25
 
 ### Added

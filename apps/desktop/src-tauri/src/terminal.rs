@@ -2,15 +2,16 @@ use std::process::Command;
 
 use ssh_forward_config::{AuthType, Config, Host, load};
 use ssh_forward_core::known_hosts_path;
-use ssh_forward_ssh::interactive_ssh_arguments;
+use ssh_forward_ssh::{ConnectionSpec, interactive_ssh_arguments};
 use tauri::State;
 
 use crate::runtime::AppState;
 
 /// 在系统原生终端中打开指定服务器的交互式 SSH 会话。
 ///
-/// 复用已配置的服务器地址、端口、用户名、私钥、跳板机与隔离 `known_hosts`；
-/// 密码认证主机绝不向外部终端传递明文或密文密码，由原生 `ssh` 交互提示输入。
+/// - Windows 密码认证或跳板机主机：复用 `ConnectionSpec::prepare`（DPAPI 密文 askpass + 内部跳板代理）
+///   直接以独立控制台拉起 `ssh`，全程不向命令行或磁盘暴露明文密码，自动完成跳板机与目标机认证。
+/// - 非密码直连主机：优先拉起 Windows Terminal（`wt.exe`），不存在时回退系统控制台。
 #[tauri::command]
 pub(crate) async fn open_host_terminal(
     name: String,
@@ -36,6 +37,25 @@ fn open_host_terminal_sync(state: &AppState, name: &str) -> Result<String, Strin
     {
         std::fs::create_dir_all(parent).map_err(|error| format!("创建配置目录失败：{error}"))?;
     }
+
+    #[cfg(windows)]
+    if needs_managed_session(host, jump_host) {
+        let spec = ConnectionSpec {
+            settings: &config.settings,
+            host,
+            jump_host,
+            known_hosts: Some(&known_hosts),
+        };
+        let mut command = spec
+            .prepare(Vec::new(), None, &[])
+            .map_err(|error| format!("准备 SSH 终端连接失败：{error}"))?;
+        spawn_managed_windows_console(&mut command)?;
+        return Ok(format!(
+            "已在系统终端中打开「{}」（已通过安全凭据自动认证）",
+            host.name
+        ));
+    }
+
     let ssh_args = interactive_ssh_arguments(&config.settings, host, jump_host, Some(&known_hosts));
     let title = format_terminal_title(host);
     let launcher = spawn_system_terminal(&title, &ssh_args)?;
@@ -44,6 +64,14 @@ fn open_host_terminal_sync(state: &AppState, name: &str) -> Result<String, Strin
         message.push_str("（密码认证主机请在终端中输入密码，或使用密钥登录向导切换免密）");
     }
     Ok(message)
+}
+
+#[allow(dead_code)]
+fn needs_managed_session(host: &Host, jump_host: Option<&Host>) -> bool {
+    host.auth.kind == AuthType::Password
+        || jump_host.is_some_and(|jump| {
+            jump.auth.kind == AuthType::Password || jump.auth.kind == AuthType::PrivateKey
+        })
 }
 
 fn resolve_host_for_terminal<'a>(
@@ -86,12 +114,25 @@ fn format_terminal_title(host: &Host) -> String {
 }
 
 #[cfg(windows)]
+fn spawn_managed_windows_console(command: &mut Command) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
+    // 直接继承进程内 DPAPI 密文环境变量与内部跳板代理，不经过 wt.exe 单实例转发（否则会丢失自定义环境变量）。
+    command
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .spawn()
+        .map(drop)
+        .map_err(|error| format!("启动系统终端失败（请确认系统已安装 OpenSSH 客户端）：{error}"))
+}
+
+#[cfg(windows)]
 fn spawn_system_terminal(title: &str, ssh_args: &[String]) -> Result<&'static str, String> {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
-    // 优先拉起 Windows Terminal（直接传参，不经过 shell 解析）。
     match Command::new("wt.exe")
         .args(["new-tab", "--title", title, "--", "ssh"])
         .args(ssh_args)
@@ -102,7 +143,6 @@ fn spawn_system_terminal(title: &str, ssh_args: &[String]) -> Result<&'static st
         Err(error) => return Err(format!("启动 Windows Terminal 失败：{error}")),
     }
 
-    // 回退直接以独立控制台窗口拉起系统 OpenSSH（同样不经过 cmd/powershell 拼接）。
     Command::new("ssh")
         .args(ssh_args)
         .creation_flags(CREATE_NEW_CONSOLE)
@@ -197,6 +237,20 @@ mod tests {
         assert_eq!(host.name, "app");
         assert_eq!(jump.map(|item| item.name.as_str()), Some("bastion"));
         assert_eq!(format_terminal_title(host), "SSH: app (ops@10.0.0.10)");
+    }
+
+    #[test]
+    fn managed_session_detects_password_and_jump_credentials() {
+        let agent_host = sample_host("h1", "agent", true);
+        assert!(!needs_managed_session(&agent_host, None));
+
+        let mut password_host = sample_host("h2", "pwd", true);
+        password_host.auth.kind = AuthType::Password;
+        assert!(needs_managed_session(&password_host, None));
+
+        let mut password_jump = sample_host("j1", "jump", true);
+        password_jump.auth.kind = AuthType::Password;
+        assert!(needs_managed_session(&agent_host, Some(&password_jump)));
     }
 
     #[test]
