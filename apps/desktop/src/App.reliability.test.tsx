@@ -40,9 +40,9 @@ describe("交互可靠性", () => {
     render(<App />); await waitForHost();
     const cards = document.querySelector(".tunnels-grid") as HTMLElement;
     fireEvent.click(within(cards).getByRole("button", { name: "编辑" }));
-    const address = screen.getByLabelText("本地监听地址") as HTMLSelectElement;
+    const address = screen.getByLabelText("本地监听地址") as HTMLInputElement;
     expect(address.value).toBe("::1");
-    expect(address.selectedOptions[0].textContent).toContain("IPv6");
+    expect(document.querySelector('datalist option[value="::1"]')?.textContent).toContain("IPv6");
     fireEvent.keyDown(screen.getByLabelText("名称 (用于标记区分)"), { key: "Enter" });
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("edit_tunnel",
       expect.objectContaining({ input: expect.objectContaining({ localHost: "::1" }) })));

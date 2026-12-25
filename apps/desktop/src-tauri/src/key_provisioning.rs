@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use ssh_forward_config::{Auth, AuthType, ConfigLock, Host, load, save};
 
 use crate::{
+    commands::ensure_host_has_no_active_tunnels,
     key_provisioning_process::{
         command_output, command_output_with_input, prepare_connection, run_ssh,
     },
@@ -167,6 +168,7 @@ fn commit_key_with_verifier(
             .lock()
             .map_err(|_| "配置操作锁不可用")?;
         let (path, config, host) = current_host(state, host_id)?;
+        ensure_host_has_no_active_tunnels(state, &config, host_id, "切换为私钥认证")?;
         let generation = state
             .config_generation
             .load(std::sync::atomic::Ordering::Acquire);
@@ -203,6 +205,7 @@ fn commit_key_with_verifier(
     {
         return Err("配置在私钥验证期间已变化，请重新执行".into());
     }
+    ensure_host_has_no_active_tunnels(state, &latest, host_id, "切换为私钥认证")?;
     let current = latest
         .hosts
         .iter_mut()

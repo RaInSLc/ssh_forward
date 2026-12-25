@@ -82,6 +82,7 @@ fn run(state: AppState) {
                 if let Some(message) = report {
                     set_health(&state, "failed", Some(format!("配置读取失败：{message}")));
                 }
+                probe_running(&state, None);
                 sleep_interruptibly(&state, config_failure_delay(config_failures));
                 continue;
             }
@@ -91,7 +92,7 @@ fn run(state: AppState) {
             initialize_auto_start_from(&state, &config, generation);
             initialized_auto_start_epoch = Some(auto_start_epoch);
         }
-        probe_running(&state, &config);
+        probe_running(&state, Some(&config));
         start_due_retries(&state, generation);
         dispatch_pending(&state);
         sleep_interruptibly(&state, SUPERVISOR_POLL);
@@ -180,7 +181,7 @@ pub(crate) fn auto_start_ids(config: &Config) -> Vec<String> {
         .collect()
 }
 
-fn probe_running(state: &AppState, config: &Config) {
+fn probe_running(state: &AppState, config: Option<&Config>) {
     let ids = state
         .runtime
         .lock()
@@ -206,12 +207,17 @@ fn probe_running(state: &AppState, config: &Config) {
         } else {
             Vec::new()
         };
-        let reason = describe_exit(config, &id, &stderr);
-        let reconnect = config
-            .tunnels
-            .iter()
-            .find(|tunnel| tunnel.id == id)
-            .is_some_and(|tunnel| tunnel.enabled && tunnel.auto_reconnect);
+        let reason = match config {
+            Some(config) => describe_exit(config, &id, &stderr),
+            None => describe_exit(&Config::default(), &id, &stderr),
+        };
+        let reconnect = config.is_some_and(|config| {
+            config
+                .tunnels
+                .iter()
+                .find(|tunnel| tunnel.id == id)
+                .is_some_and(|tunnel| tunnel.enabled && tunnel.auto_reconnect)
+        });
         let returned = state.runtime.lock().ok().and_then(|mut runtime| {
             runtime.finish_probe_with_warning(
                 &id,
@@ -328,7 +334,7 @@ fn spawn_start(
     let handle = thread::Builder::new()
         .name(format!("tunnel-start-{id}"))
         .spawn(move || {
-            let _ = start_by_id(&worker_state, &worker_id, source, Some(generation));
+            let _ = start_by_id(&worker_state, &worker_id, source, Some(generation), None);
         });
     let Ok(handle) = handle else {
         let reconnect = current_config(&state)

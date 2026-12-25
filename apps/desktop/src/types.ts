@@ -82,6 +82,7 @@ export type Snapshot = {
   platform?: string;
   supportsPasswordAuth?: boolean;
   knownHostsPath?: string;
+  stopEpoch?: number;
   supervisor: { state: "running" | "stopped" | "failed"; message?: string };
   scheduler?: { active: number; pending: number; limit: number };
   config: { settings: Settings; hosts: Host[]; tunnels: Tunnel[] };

@@ -20,11 +20,15 @@ pub(crate) fn start_by_id(
     tunnel_id: &str,
     source: StartSource,
     expected_generation: Option<u64>,
+    expected_stop_epoch: Option<u64>,
 ) -> Result<(), String> {
     if state.shutdown.load(std::sync::atomic::Ordering::Acquire) {
         return Err("应用正在退出".into());
     }
     let stop_epoch = state.stop_epoch.load(std::sync::atomic::Ordering::Acquire);
+    if expected_stop_epoch.is_some_and(|expected| expected != stop_epoch) {
+        return stop_cancelled(source);
+    }
     let path = state
         .config_path
         .lock()
@@ -32,7 +36,7 @@ pub(crate) fn start_by_id(
         .clone();
     let config = load(&path).map_err(|error| error.to_string())?;
     if stop_epoch_changed(state, stop_epoch) {
-        return Ok(());
+        return stop_cancelled(source);
     }
     if generation_changed(state, expected_generation) {
         requeue_stale_source(state, tunnel_id, source);
@@ -78,8 +82,10 @@ pub(crate) fn start_by_id(
         }
     };
     if stale_before_ticket {
-        if !stop_epoch_changed(state, stop_epoch) && generation_changed(state, expected_generation)
-        {
+        if stop_epoch_changed(state, stop_epoch) {
+            return stop_cancelled(source);
+        }
+        if generation_changed(state, expected_generation) {
             requeue_stale_source(state, tunnel_id, source);
         }
         return Ok(());
@@ -88,6 +94,12 @@ pub(crate) fn start_by_id(
         Some(ticket) => ticket,
         None => return Ok(()),
     };
+    if stop_epoch_changed(state, stop_epoch) {
+        if let Ok(mut runtime) = state.runtime.lock() {
+            runtime.cancel_start(tunnel_id, &ticket);
+        }
+        return stop_cancelled(source);
+    }
     if generation_changed(state, expected_generation) {
         release_stale_start(state, tunnel_id, source, &ticket);
         return Ok(());
@@ -105,9 +117,10 @@ pub(crate) fn start_by_id(
                     if let Ok(mut runtime) = state.runtime.lock() {
                         runtime.cancel_start(tunnel_id, &ticket);
                     }
-                } else {
-                    release_stale_start(state, tunnel_id, source, &ticket);
+                    let _ = forward.stop_forward();
+                    return stop_cancelled(source);
                 }
+                release_stale_start(state, tunnel_id, source, &ticket);
                 let _ = forward.stop_forward();
                 return Ok(());
             }
@@ -120,7 +133,11 @@ pub(crate) fn start_by_id(
                 Ok(open_browser) => open_browser,
                 Err(mut cancelled) => {
                     let _ = cancelled.stop_forward();
-                    return Ok(());
+                    return if stop_epoch_changed(state, stop_epoch) {
+                        stop_cancelled(source)
+                    } else {
+                        Ok(())
+                    };
                 }
             };
             if tunnel.auto_open_browser && open_browser {
@@ -133,7 +150,7 @@ pub(crate) fn start_by_id(
                 if let Ok(mut runtime) = state.runtime.lock() {
                     runtime.cancel_start(tunnel_id, &ticket);
                 }
-                return Ok(());
+                return stop_cancelled(source);
             }
             if generation_changed(state, expected_generation) {
                 release_stale_start(state, tunnel_id, source, &ticket);
@@ -188,6 +205,14 @@ fn generation_changed(state: &AppState, expected: Option<u64>) -> bool {
 
 fn stop_epoch_changed(state: &AppState, expected: u64) -> bool {
     state.stop_epoch.load(std::sync::atomic::Ordering::Acquire) != expected
+}
+
+fn stop_cancelled(source: StartSource) -> Result<(), String> {
+    if source == StartSource::Manual {
+        Err("Tunnel 启动已取消".into())
+    } else {
+        Ok(())
+    }
 }
 
 fn generation_matches(current: u64, expected: Option<u64>) -> bool {

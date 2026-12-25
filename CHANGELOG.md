@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.37] - 2026-12-25
+
+### Added
+- **轻量隧道健康检查与路由链展示**：新增 `check_tunnel_health` 命令与转发列表「检查」入口，展示完整跳板机路由路径（明确 `127.0.0.1` 解析归属及 `-R` 反向回传方向）、运行状态/通道告警、本地端口监听状态，并支持对运行中 `-L` 隧道发起 2 秒只读 `HEAD /` 状态行探测（不读取正文、不使用 `browser_path`）。
+- **指定本机网卡 IP 绑定**：支持将本地/动态转发监听地址绑定到指定局域网/VPN 网卡 IPv4/IPv6 地址，完善通配地址与同族具体 IP 的端口冲突检测，前端表单支持常用预设并允许直接输入任意合法监听 IP。
+- **`-R` 与 `-D` 真实数据通路端到端测试**：新增 `test_modes_forwarding.py`，在测试 SSH 桩中补齐 `forwarded-tcpip` 反向通道转发，实测验证 `-R` 返回本机 HTTP 正文与 `-D` 通过 SOCKS5 CONNECT 获取远端 HTTP 正文。
+
+### Fixed
+- **密码凭据与连接目标强绑定**：修改服务器 `hostname`/`port`/`username`/`jump_host_id`/`proxy_command` 时禁止隐式复用旧保存密码；新建服务器草稿测试连接时禁止按同名借用已有服务器密码，且测试前先校验 `custom_options`。
+- **统一分享脱敏口径**：在 `ssh-forward-config` 中沉淀共用 `sanitize_for_sharing`，CLI `config show` 与桌面端脱敏导出复用同一实现，统一清除凭据、私钥/证书路径、`proxy_command`、`browser_path` 与自定义 SSH 选项。
+- **启停竞态、跳板机变更保护与慢轮询修复**：
+  - `stop_tunnel` 绕过前端 `actionLock`，允许在慢速启动期间立即取消；`start_tunnel` 透传 `expectedStopEpoch`，批量启动在触发「停止全部」后立即中止剩余队列并返回明确取消错误。
+  - 存在运行中/启动中/重连中的下游隧道时，禁止编辑、删除或替换其所依赖的跳板机凭据，并在错误提示中列出受影响的隧道名称。
+  - 配置盘临时不可读时，监督线程仍持续探测已运行隧道的真实存活与通道告警，仅跳过新启动与自动重连。
+  - 修复前端慢速轮询在存在排队刷新时丢弃最新有效快照的问题；批量启动并发上限同步计入跳板机维度；修正 `-R` 回环绑定时复制地址误拼 SSH 主机名的问题。
+
 ## [0.1.36] - 2026-12-25
 
 ### Fixed

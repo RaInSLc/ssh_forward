@@ -43,12 +43,16 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
         {hosts.map((host) => <option key={host.id} value={host.name}>{host.name} ({host.username}@{host.hostname})</option>)}
       </select></label>
       <div className="pair">{remote ? <Field label="本地目标地址" value={form.localHost}
-        set={(localHost) => patch({ localHost })} /> : <label>本地监听地址<select
-          value={form.localHost} onChange={(event) => patch({ localHost: event.target.value })}>
-          <option value="127.0.0.1">127.0.0.1 (仅本机回环访问)</option>
-          <option value="::1">::1 (IPv6 本机回环访问)</option>
-          <option value="0.0.0.0">0.0.0.0 (所有本地接口)</option><option value="localhost">localhost</option>
-        </select></label>}<div className="field-with-button"><Field
+        set={(localHost) => patch({ localHost })} /> : <><label>本地监听地址<input
+          list="tunnel-local-host-options" value={form.localHost} required
+          onChange={(event) => patch({ localHost: event.target.value })} /></label>
+          <datalist id="tunnel-local-host-options">
+            <option value="127.0.0.1">127.0.0.1 (仅本机 IPv4)</option>
+            <option value="::1">::1 (仅本机 IPv6)</option>
+            <option value="0.0.0.0">0.0.0.0 (所有 IPv4 网卡)</option>
+            <option value="::">:: (所有 IPv6 网卡)</option>
+            <option value="localhost">localhost (本机回环)</option>
+          </datalist></>}<div className="field-with-button"><Field
          label={dynamic ? "本地 SOCKS5 监听端口" : remote ? "本地目标端口" : "本地监听端口"}
          type="number" min={1} max={65535} step={1} value={form.localPort}
          set={(localPort) => patch({ localPort: Number(localPort) })} />

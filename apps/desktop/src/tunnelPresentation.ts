@@ -20,6 +20,8 @@ export type TunnelPresentation = {
   targetAddress: string;
   copyAddress: string;
   copyLabel: string;
+  routeChain: string;
+  scopeHint: string;
 };
 
 const statusLabels = {
@@ -35,6 +37,27 @@ const statusLabels = {
 const endpointAddress = (host: string, port: number) =>
   `${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
 
+const bareHost = (host: string) => host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+
+const isLoopbackHost = (host: string) => {
+  const value = bareHost(host);
+  return value === "localhost" || value === "::1" || value.startsWith("127.");
+};
+
+function jumpHostNames(host: Host | undefined, hosts: Host[]): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  let current = host;
+  while (current?.jump_host_id && !seen.has(current.id)) {
+    seen.add(current.id);
+    const jump = hosts.find((item) => item.id === current?.jump_host_id);
+    if (!jump) break;
+    names.unshift(jump.name);
+    current = jump;
+  }
+  return names;
+}
+
 export function presentTunnel(
   tunnel: Tunnel,
   hosts: Host[],
@@ -48,11 +71,22 @@ export function presentTunnel(
   const paused = status.state === "paused";
   const enabled = tunnel.enabled && host?.enabled === true;
   const remote = tunnel.remote ?? { host: "127.0.0.1", port: 0 };
+  const targetHostName = host?.name ?? "远端服务器";
+  const routeNodes = ["本机", ...jumpHostNames(host, hosts), targetHostName];
+  const routeChain = tunnel.type === "remote"
+    ? `${routeNodes.join(" <- ")}（反向回传）`
+    : routeNodes.join(" -> ");
+  const scopeHint = tunnel.type === "remote"
+    ? "受服务端策略决定"
+    : isLoopbackHost(tunnel.local.host)
+      ? "仅本机可见"
+      : "非回环监听";
   const base = {
     tunnel, host, status, running, starting, stopping, reconnecting, paused,
     statusLabel: statusLabels[status.state],
     canStart: enabled && (status.state === "stopped" || status.state === "error" || paused),
     canStop: running || starting || reconnecting,
+    routeChain, scopeHint,
   };
   if (tunnel.type === "dynamic") {
     return {
@@ -68,7 +102,9 @@ export function presentTunnel(
       ...base, modeShort: "Remote", modeLong: "Remote 反向转发",
       sourceLabel: "远端绑定", sourceAddress: endpointAddress(remote.host, remote.port),
       targetLabel: "本地目标", targetAddress: endpointAddress(tunnel.local.host, tunnel.local.port),
-      copyAddress: endpointAddress(host?.hostname ?? "服务器地址", remote.port),
+      copyAddress: isLoopbackHost(remote.host)
+        ? endpointAddress(remote.host, remote.port)
+        : endpointAddress(host?.hostname ?? "服务器地址", remote.port),
       copyLabel: "复制远端绑定地址",
     };
   }

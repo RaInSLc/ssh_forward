@@ -5,7 +5,7 @@ use std::{
 
 use serde::Serialize;
 use ssh_forward_config::{Auth, AuthType, Host, load};
-use ssh_forward_core::AuthInput;
+use ssh_forward_core::{AuthInput, HostDraft};
 use tauri::State;
 
 use crate::{
@@ -38,6 +38,56 @@ pub(crate) async fn test_host_connection(
     .map_err(|error| format!("连接测试后台任务失败：{error}"))?
 }
 
+fn clean(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| !value.trim().is_empty())
+}
+
+fn same_connection_identity(existing: &Host, draft: &HostDraft) -> bool {
+    existing.hostname == draft.hostname.trim()
+        && existing.port == draft.port
+        && existing.username == draft.username.trim()
+        && existing.jump_host_id.as_deref() == clean(draft.jump_host_id.as_deref())
+        && existing.proxy_command.as_deref() == clean(draft.proxy_command.as_deref())
+}
+
+fn validate_custom_options(options: &[String]) -> Result<(), String> {
+    const MANAGED: [&str; 16] = [
+        "localforward",
+        "dynamicforward",
+        "remoteforward",
+        "exitonforwardfailure",
+        "userknownhostsfile",
+        "stricthostkeychecking",
+        "proxyjump",
+        "proxycommand",
+        "localcommand",
+        "permitlocalcommand",
+        "remotecommand",
+        "knownhostscommand",
+        "pkcs11provider",
+        "securitykeyprovider",
+        "match",
+        "include",
+    ];
+    for option in options {
+        if option.chars().any(char::is_control) {
+            return Err("自定义选项不能包含控制字符".into());
+        }
+        let name = option
+            .trim()
+            .split(|ch: char| ch == '=' || ch.is_whitespace())
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if MANAGED.contains(&name.as_str()) {
+            return Err(format!(
+                "自定义选项 '{name}' 由 SSH Forward 托管，不能用于测试连接"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn test_host_connection_sync(
     state: &AppState,
     input: HostInput,
@@ -50,19 +100,30 @@ fn test_host_connection_sync(
         .clone();
     let config = load(&path).map_err(|error| error.to_string())?;
     let draft = host_draft(input)?;
-    let existing = original_name
-        .and_then(|name| config.hosts.iter().find(|item| item.name == name))
-        .or_else(|| config.hosts.iter().find(|item| item.name == draft.name));
+    validate_custom_options(&draft.custom_options)?;
+    let existing =
+        original_name.and_then(|name| config.hosts.iter().find(|item| item.name == name));
 
-    let (auth_kind, private_key, credential) = match draft.auth {
+    let (auth_kind, private_key, credential) = match &draft.auth {
         AuthInput::SshAgent => (AuthType::SshAgent, None, None),
-        AuthInput::PrivateKey { path } => (AuthType::PrivateKey, Some(path), None),
+        AuthInput::PrivateKey { path } => (AuthType::PrivateKey, Some(path.clone()), None),
         AuthInput::Password { encrypted_password } => {
             let encrypted = encrypted_password
                 .as_deref()
-                .or_else(|| existing.and_then(|host| host.auth.encrypted_password.as_deref()))
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    existing
+                        .filter(|host| {
+                            host.auth.kind == AuthType::Password
+                                && same_connection_identity(host, &draft)
+                        })
+                        .and_then(|host| host.auth.encrypted_password.as_deref())
+                        .filter(|value| !value.trim().is_empty())
+                        .map(str::to_owned)
+                })
                 .ok_or("请输入密码后再测试连接")?;
-            (AuthType::Password, None, Some(encrypted.to_owned()))
+            (AuthType::Password, None, Some(encrypted))
         }
     };
 
@@ -138,24 +199,9 @@ pub(crate) fn export_sanitized_config(state: State<'_, AppState>) -> Result<Stri
         .lock()
         .map_err(|_| "配置路径锁不可用")?
         .clone();
-    let mut config = load(&path).map_err(|error| error.to_string())?;
-    sanitize_config(&mut config);
-    serde_json::to_string_pretty(&config).map_err(|error| format!("无法序列化导出配置：{error}"))
-}
-
-fn sanitize_config(config: &mut ssh_forward_config::Config) {
-    for host in &mut config.hosts {
-        host.auth = Auth::default();
-        host.certificate_file = None;
-        host.proxy_command = None;
-        host.custom_options.clear();
-    }
-    for tunnel in &mut config.tunnels {
-        if tunnel.browser_path.take().is_some() {
-            tunnel.auto_open_browser = false;
-        }
-        tunnel.custom_options.clear();
-    }
+    let config = load(&path).map_err(|error| error.to_string())?;
+    let sanitized = ssh_forward_config::sanitize_for_sharing(&config);
+    serde_json::to_string_pretty(&sanitized).map_err(|error| format!("无法序列化导出配置：{error}"))
 }
 
 pub(crate) fn parse_ssh_config(content: &str, home: &Path) -> Vec<SshConfigHostCandidate> {
@@ -338,7 +384,7 @@ Host db-box
 
 #[cfg(test)]
 mod export_tests {
-    use super::sanitize_config;
+    use ssh_forward_config::sanitize_for_sharing;
     use ssh_forward_config::{AuthType, Config};
 
     #[test]
@@ -372,7 +418,7 @@ mod export_tests {
         .unwrap();
         config.hosts[0].proxy_command = Some("example-proxy".into());
 
-        sanitize_config(&mut config);
+        let config = sanitize_for_sharing(&config);
 
         assert_eq!(
             config.hosts[1].jump_host_id.as_deref(),
@@ -389,7 +435,7 @@ mod export_tests {
             assert!(host.custom_options.is_empty());
         }
         let tunnel = &config.tunnels[0];
-        assert!(tunnel.browser_path.is_none() && !tunnel.auto_open_browser);
+        assert!(tunnel.browser_path.is_none());
         assert!(tunnel.custom_options.is_empty());
         ssh_forward_config::validate(&config).unwrap();
     }

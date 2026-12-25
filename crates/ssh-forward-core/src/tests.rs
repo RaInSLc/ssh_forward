@@ -112,25 +112,73 @@ fn rejects_equivalent_local_listen_addresses_on_upsert() {
     let _ = std::fs::remove_file(path);
 }
 
-#[test]
-fn keeps_the_stored_password_when_the_draft_omits_it() {
-    let path = scratch_path("password.json");
-    let mut draft = host_draft("alpha");
+fn password_host_with_name(path: &std::path::Path, name: &str) {
+    let mut draft = host_draft(name);
     draft.auth = AuthInput::Password {
         encrypted_password: Some("cipher-text".into()),
     };
-    upsert_host(&path, None, draft).unwrap();
-    let mut edit = host_draft("alpha");
-    edit.port = 2222;
+    upsert_host(path, None, draft).unwrap();
+}
+
+fn password_edit_without_password(name: &str) -> HostDraft {
+    let mut edit = host_draft(name);
     edit.auth = AuthInput::Password {
         encrypted_password: None,
     };
+    edit
+}
+
+#[test]
+fn keeps_the_stored_password_when_only_the_display_name_changes() {
+    let path = scratch_path("password-rename.json");
+    password_host_with_name(&path, "alpha");
+    let edit = password_edit_without_password("alpha-renamed");
     let updated = upsert_host(&path, Some("alpha"), edit).unwrap();
+    assert_eq!(updated.name, "alpha-renamed");
     assert_eq!(updated.auth.kind, AuthType::Password);
     assert_eq!(
         updated.auth.encrypted_password.as_deref(),
         Some("cipher-text")
     );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn rejects_reusing_stored_password_after_hostname_changes() {
+    let path = scratch_path("password-hostname.json");
+    password_host_with_name(&path, "alpha");
+    let mut edit = password_edit_without_password("alpha");
+    edit.hostname = "other.test".into();
+    assert!(matches!(
+        upsert_host(&path, Some("alpha"), edit),
+        Err(CoreError::CredentialMissing(_))
+    ));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn rejects_reusing_stored_password_after_port_changes() {
+    let path = scratch_path("password-port.json");
+    password_host_with_name(&path, "alpha");
+    let mut edit = password_edit_without_password("alpha");
+    edit.port = 2222;
+    assert!(matches!(
+        upsert_host(&path, Some("alpha"), edit),
+        Err(CoreError::CredentialMissing(_))
+    ));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn rejects_reusing_stored_password_after_username_changes() {
+    let path = scratch_path("password-username.json");
+    password_host_with_name(&path, "alpha");
+    let mut edit = password_edit_without_password("alpha");
+    edit.username = "bob".into();
+    assert!(matches!(
+        upsert_host(&path, Some("alpha"), edit),
+        Err(CoreError::CredentialMissing(_))
+    ));
     let _ = std::fs::remove_file(&path);
 }
 

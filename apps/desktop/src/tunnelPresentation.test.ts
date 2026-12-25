@@ -4,6 +4,8 @@ import type { Host, Tunnel } from "./types";
 
 const host: Host = { id: "host", name: "server", hostname: "2001:db8::1",
   port: 22, username: "user", auth: { type: "ssh_agent" }, enabled: true };
+const jumpHost: Host = { id: "jump", name: "跳板机A", hostname: "10.0.0.1",
+  port: 22, username: "user", auth: { type: "ssh_agent" }, enabled: true };
 const tunnel: Tunnel = { id: "tunnel", name: "web", host_id: host.id, type: "local",
   local: { host: "::1", port: 8080 }, remote: { host: "2001:db8::2", port: 80 },
   enabled: true, auto_open_browser: false };
@@ -28,5 +30,35 @@ describe("IPv6 endpoint links", () => {
   it.each(["127.0.0.1", "localhost"])("preserves %s links", (address) => {
     const model = presentTunnel({ ...tunnel, local: { host: address, port: 8080 } }, [host]);
     expect(model.copyAddress).toBe(`${address}:8080`);
+  });
+
+  it("keeps loopback remote copy addresses without the SSH hostname", () => {
+    const remote = presentTunnel({
+      ...tunnel, type: "remote", remote: { host: "127.0.0.1", port: 9000 },
+    }, [host]);
+    expect(remote.copyAddress).toBe("127.0.0.1:9000");
+    expect(remote.sourceAddress).toBe("127.0.0.1:9000");
+  });
+});
+
+describe("route chain and scope hint", () => {
+  it("shows direct and jump-host routes", () => {
+    expect(presentTunnel(tunnel, [host]).routeChain).toBe("本机 -> server");
+    const jumped = { ...host, jump_host_id: jumpHost.id };
+    expect(presentTunnel({ ...tunnel, host_id: host.id }, [jumped, jumpHost]).routeChain)
+      .toBe("本机 -> 跳板机A -> server");
+  });
+
+  it("marks remote forwarding as reverse", () => {
+    const model = presentTunnel({ ...tunnel, type: "remote" }, [host]);
+    expect(model.routeChain).toBe("本机 <- server（反向回传）");
+  });
+
+  it("describes loopback, wildcard and remote bind scope", () => {
+    expect(presentTunnel(tunnel, [host]).scopeHint).toBe("仅本机可见");
+    expect(presentTunnel({ ...tunnel, local: { host: "0.0.0.0", port: 8080 } }, [host]).scopeHint)
+      .toBe("非回环监听");
+    expect(presentTunnel({ ...tunnel, type: "remote" }, [host]).scopeHint)
+      .toBe("受服务端策略决定");
   });
 });

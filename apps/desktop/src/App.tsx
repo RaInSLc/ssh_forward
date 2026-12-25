@@ -72,6 +72,7 @@ export default function App() {
   const snapshotRequestId = useRef(0);
   const snapshotInFlight = useRef<Promise<void> | null>(null);
   const snapshotQueued = useRef(false);
+  const consecutiveSkippedSnapshots = useRef(0);
   const snapshotNoticeActive = useRef(true);
   const diagnosticsRequestId = useRef(0);
   const portRequestId = useRef(0);
@@ -103,7 +104,12 @@ export default function App() {
     const request = (async () => {
       try {
         const res = await invoke<Snapshot>("get_snapshot");
-        if (requestId !== snapshotRequestId.current || snapshotQueued.current) return;
+        if (requestId !== snapshotRequestId.current) return;
+        if (snapshotQueued.current && consecutiveSkippedSnapshots.current === 0) {
+          consecutiveSkippedSnapshots.current += 1;
+          return;
+        }
+        consecutiveSkippedSnapshots.current = 0;
         setSnapshot(res);
         const fresh = collectAlerts(res.statuses ?? {}, shownAlerts.current);
         setAlerts((current) => mergeAlerts(current, fresh, res.statuses ?? {}));
@@ -111,6 +117,7 @@ export default function App() {
         if (res.config?.settings && !settingsDirty.current) setSettingsForm(settingsFromSnapshot(res.config.settings));
       } catch (error) {
         if (requestId === snapshotRequestId.current && !snapshotQueued.current) {
+          consecutiveSkippedSnapshots.current = 0;
           snapshotNoticeActive.current = true; setNotice(String(error));
         }
       } finally {
@@ -161,12 +168,13 @@ export default function App() {
   }, [tunnelIds]);
 
   const action = async (command: string, payload: Record<string, unknown>) => {
-    if (batch.lock.current || actionLock.current) {
+    const bypassActionLock = command === "stop_tunnel";
+    if (batch.lock.current || (actionLock.current && !bypassActionLock)) {
       const message = batch.lock.current ? "批量任务进行中，请等待完成或取消剩余任务后再操作" : "其他操作进行中，请稍后再试";
       snapshotNoticeActive.current = false; setNotice(message);
       return message;
     }
-    actionLock.current = true;
+    if (!bypassActionLock) actionLock.current = true;
     try {
       await invoke(command, payload);
       if ((command === "start_tunnel" || command === "open_tunnel_in_browser") && typeof payload.name === "string") {
@@ -176,7 +184,7 @@ export default function App() {
       snapshotNoticeActive.current = false; setNotice("操作完成"); void loadData(); return "";
     }
     catch (error) { const message = String(error); snapshotNoticeActive.current = false; setNotice(message); return message; }
-    finally { actionLock.current = false; }
+    finally { if (!bypassActionLock) actionLock.current = false; }
   };
 
   const closePanel = () => { portRequestId.current += 1; configRequestId.current += 1;
@@ -359,6 +367,22 @@ export default function App() {
       if (requestId === diagnosticsRequestId.current) setLoadingDiagnostics(false);
     }
   };
+  const checkTunnelHealth = async (tunnel: Tunnel) => {
+    const requestId = ++diagnosticsRequestId.current;
+    setLoadingDiagnostics(true); setDiagnostics({ tunnel: tunnel.name, text: "" });
+    try {
+      const result = await invoke<string>("check_tunnel_health", {
+        name: tunnel.name, probeHttp: tunnel.type === "local",
+      });
+      if (requestId === diagnosticsRequestId.current) {
+        setDiagnostics({ tunnel: tunnel.name, text: typeof result === "string" ? result : JSON.stringify(result, null, 2) });
+      }
+    } catch (error) {
+      if (requestId === diagnosticsRequestId.current) setDiagnostics({ tunnel: tunnel.name, text: String(error) });
+    } finally {
+      if (requestId === diagnosticsRequestId.current) setLoadingDiagnostics(false);
+    }
+  };
   const closeDiagnostics = () => { diagnosticsRequestId.current += 1; setLoadingDiagnostics(false); setDiagnostics(null); };
   const copy = async (text: string, id: string) => {
     try {
@@ -427,7 +451,7 @@ export default function App() {
         toggleGroup={(key) => setCollapsedGroups((items) => items.includes(key) ? items.filter((item) => item !== key) : [...items, key])}
         toggleSelected={toggleSelected} togglePinned={togglePinned} setSelectedIds={batch.setSelectedIds}
         runGroup={batch.run} copy={copy} action={action} edit={(tunnel) => void openTunnel(tunnel)} duplicate={duplicateTunnel}
-        remove={removeTunnel} diagnostics={showDiagnostics} editHost={openHost} />
+        remove={removeTunnel} diagnostics={showDiagnostics} checkHealth={checkTunnelHealth} editHost={openHost} />
     </section>
     {panel === "host" && <HostFormModal editing={hostEditing} form={hostForm} setForm={setHostForm} hosts={hosts}
       advancedMode={advancedMode} showAdvanced={showAdvancedHost} setShowAdvanced={setShowAdvancedHost}

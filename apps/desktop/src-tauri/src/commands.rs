@@ -249,15 +249,36 @@ fn ensure_host_editable(state: &AppState, path: &Path, original_name: &str) -> R
         .iter()
         .find(|host| host.name == original_name)
         .ok_or_else(|| format!("未找到服务器 '{original_name}'"))?;
+    ensure_host_has_no_active_tunnels(state, &config, &host.id, "编辑")
+}
+
+pub(crate) fn ensure_host_has_no_active_tunnels(
+    state: &AppState,
+    config: &Config,
+    host_id: &str,
+    action: &str,
+) -> Result<(), String> {
     let runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
-    if config
+    let mut names = config
         .tunnels
         .iter()
-        .any(|tunnel| tunnel.host_id == host.id && runtime.is_active(&tunnel.id))
-    {
-        return Err("请先停止该服务器关联的 Tunnel 再编辑".into());
+        .filter(|tunnel| {
+            runtime.is_active(&tunnel.id)
+                && (tunnel.host_id == host_id
+                    || config.hosts.iter().any(|host| {
+                        host.id == tunnel.host_id && host.jump_host_id.as_deref() == Some(host_id)
+                    }))
+        })
+        .map(|tunnel| tunnel.name.as_str())
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    names.sort_unstable();
+    Err(format!(
+        "请先停止该服务器关联的 Tunnel 再{action}：{}",
+        names.join("、")
+    ))
 }
 
 #[tauri::command]
@@ -266,7 +287,12 @@ pub(crate) fn delete_host(name: String, state: State<'_, AppState>) -> Result<()
         .config_operation
         .lock()
         .map_err(|_| "配置操作锁不可用")?;
-    remove_host(&config_path(&state)?, &name).map_err(|error| error.to_string())?;
+    let path = config_path(&state)?;
+    let config = load(&path).map_err(|error| error.to_string())?;
+    if let Some(host) = config.hosts.iter().find(|host| host.name == name) {
+        ensure_host_has_no_active_tunnels(&state, &config, &host.id, "删除")?;
+    }
+    remove_host(&path, &name).map_err(|error| error.to_string())?;
     state
         .config_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -358,7 +384,11 @@ pub(crate) async fn delete_tunnel(name: String, state: State<'_, AppState>) -> R
 // 同步命令会在主线程执行并冻结整个 UI（包括状态轮询），
 // 因此放到阻塞线程池执行，让「启动中」状态能实时刷新到界面。
 #[tauri::command]
-pub(crate) async fn start_tunnel(name: String, state: State<'_, AppState>) -> Result<(), String> {
+pub(crate) async fn start_tunnel(
+    name: String,
+    expected_stop_epoch: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = state
@@ -370,7 +400,13 @@ pub(crate) async fn start_tunnel(name: String, state: State<'_, AppState>) -> Re
             .config_generation
             .load(std::sync::atomic::Ordering::Acquire);
         drop(_operation);
-        start_by_id(&state, &tunnel.id, StartSource::Manual, Some(generation))
+        start_by_id(
+            &state,
+            &tunnel.id,
+            StartSource::Manual,
+            Some(generation),
+            expected_stop_epoch,
+        )
     })
     .await
     .unwrap_or_else(|_| Err("Tunnel 启动任务被取消".into()))

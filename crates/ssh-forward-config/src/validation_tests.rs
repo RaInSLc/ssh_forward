@@ -145,6 +145,76 @@ fn detects_equivalent_listen_addresses_conservatively() {
 }
 
 #[test]
+fn accepts_any_valid_bind_ip_and_localhost() {
+    for address in [
+        "127.0.0.1",
+        "::1",
+        "localhost",
+        "0.0.0.0",
+        "::",
+        "192.168.1.20",
+        "10.0.0.5",
+        "fe80::1",
+        "[::1]",
+    ] {
+        assert!(is_supported_bind_address(address), "{address}");
+    }
+    for address in [
+        "",
+        "example.test",
+        "host:80",
+        "999.1.1.1",
+        "192.168.1.20/24",
+    ] {
+        assert!(!is_supported_bind_address(address), "{address}");
+    }
+}
+
+#[test]
+fn wildcard_listen_addresses_conflict_with_same_family_addresses() {
+    assert!(listen_addresses_conflict("0.0.0.0", "192.168.1.20"));
+    assert!(listen_addresses_conflict("192.168.1.20", "0.0.0.0"));
+    assert!(listen_addresses_conflict("::", "fe80::1"));
+    assert!(listen_addresses_conflict("[2001:db8::1]", "::"));
+    assert!(!listen_addresses_conflict("[::]", "192.168.1.20"));
+    assert!(!listen_addresses_conflict("192.168.1.20", "192.168.1.21"));
+}
+
+#[test]
+fn local_tunnels_accept_arbitrary_bind_addresses() {
+    let host = host("11111111-1111-1111-1111-111111111111", "target");
+    let tunnel = Tunnel {
+        id: "22222222-2222-2222-2222-222222222222".into(),
+        name: "local-lan".into(),
+        host_id: host.id.clone(),
+        kind: TunnelType::Local,
+        local: Endpoint {
+            host: "192.168.1.20".into(),
+            port: 13306,
+        },
+        remote: Some(Endpoint::localhost(3306)),
+        gateway_ports: false,
+        custom_options: Vec::new(),
+        auto_start: false,
+        auto_reconnect: true,
+        auto_open_browser: false,
+        browser_path: None,
+        enabled: true,
+    };
+    validate(&config(vec![host.clone()], vec![tunnel.clone()])).unwrap();
+
+    let mut ipv6 = tunnel.clone();
+    ipv6.local.host = "fe80::1".into();
+    validate(&config(vec![host.clone()], vec![ipv6])).unwrap();
+
+    let mut bad = tunnel;
+    bad.id = "33333333-3333-3333-3333-333333333333".into();
+    bad.name = "local-bad".into();
+    bad.local.host = "not-an-ip".into();
+    assert!(validate(&config(vec![host], vec![bad])).is_err());
+}
+
+#[test]
 fn rejects_option_like_or_whitespace_host_tokens() {
     let mut bad_host = host("11111111-1111-1111-1111-111111111111", "bad");
     bad_host.hostname = "-oProxyCommand=calc".into();

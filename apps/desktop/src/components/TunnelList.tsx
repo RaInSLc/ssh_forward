@@ -28,6 +28,7 @@ type Props = {
   duplicate: (tunnel: Tunnel) => void;
   remove: (name: string) => Promise<void>;
   diagnostics: (name: string) => Promise<void>;
+  checkHealth: (tunnel: Tunnel) => Promise<void>;
   editHost: (host: Host) => void;
 };
 
@@ -170,6 +171,8 @@ function TableRow({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
     <td><Route model={model} compact /></td><td><StatusBadge model={model} /></td>
     <td><div className="table-actions"><UtilityActions model={model} props={props} compact />
       <ToggleButton model={model} props={props} compact />
+      <button className="btn-sm" title="检查转发连通性"
+        onClick={() => void props.checkHealth(tunnel)}>检查</button>
       <button className="btn-sm" onClick={() => props.edit(tunnel)}>编辑</button>
       <button className="btn-sm" aria-label="创建副本" title="以该条目为模板创建新条目"
         onClick={() => props.duplicate(tunnel)}>副本</button>
@@ -198,12 +201,16 @@ function TunnelCard({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
       <PinButton tunnel={tunnel} props={props} /><h2>{tunnel.name}</h2>
       {props.advancedMode && <span className={`mode-badge ${tunnel.type}`}>{model.modeLong}</span>}
       {props.advancedMode && tunnel.gateway_ports && <span className="mode-badge gateway">局域网共享</span>}
-    </div><Route model={model} /></div><StatusBadge model={model} /></div>
+    </div><Route model={model} /><div className="tunnel-route-extra">
+      {model.host?.jump_host_id && <span className="route-chain">{model.routeChain}</span>}
+      {model.scopeHint && <span className="scope-hint">{model.scopeHint}</span>}
+    </div></div><StatusBadge model={model} /></div>
     <ErrorDetails model={model} props={props} />
     <div className="actions actions-primary"><UtilityActions model={model} props={props} />
       <ToggleButton model={model} props={props} />
     </div>
     <div className="actions actions-secondary">
+      <button title="检查转发连通性" onClick={() => void props.checkHealth(tunnel)}>检查</button>
       <button onClick={() => props.edit(tunnel)}>编辑</button>
       <button title="以该条目为模板创建新条目" onClick={() => props.duplicate(tunnel)}>创建副本</button>
       <button className="danger-link actions-danger-end" onClick={() => void props.remove(tunnel.name)}>删除</button>

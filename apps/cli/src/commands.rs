@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Result, anyhow};
-use ssh_forward_config::{Config, load, validate};
+use ssh_forward_config::{Config, load, sanitize_for_sharing, validate};
 use ssh_forward_core::{
     AuthInput, HostDraft, RuntimePaths, TunnelDraft, remove_host, remove_tunnel, start_tunnel,
     upsert_host, upsert_tunnel,
@@ -25,22 +25,6 @@ fn runtime_paths_for(
     Ok(RuntimePaths::for_tunnel(config_path, &tunnel.id))
 }
 
-fn redacted_config(mut config: Config) -> Config {
-    for host in &mut config.hosts {
-        host.auth.credential_id = host
-            .auth
-            .credential_id
-            .as_ref()
-            .map(|_| "<redacted>".to_owned());
-        host.auth.encrypted_password = host
-            .auth
-            .encrypted_password
-            .as_ref()
-            .map(|_| "<redacted>".to_owned());
-    }
-    config
-}
-
 pub fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Config {
@@ -56,7 +40,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Config {
             command: ConfigCommand::Show,
         } => {
-            let config = redacted_config(load(&cli.config)?);
+            let config = sanitize_for_sharing(&load(&cli.config)?);
             println!("{}", serde_json::to_string_pretty(&config)?);
         }
         Command::Host {
@@ -266,10 +250,40 @@ mod tests {
     }
 
     #[test]
-    fn config_show_redacts_stored_credentials() {
-        let redacted = redacted_config(config_with_tunnel("database"));
-        let auth = &redacted.hosts[0].auth;
-        assert_eq!(auth.credential_id.as_deref(), Some("<redacted>"));
-        assert_eq!(auth.encrypted_password.as_deref(), Some("<redacted>"));
+    fn config_show_sanitizes_all_sensitive_fields() {
+        let mut config = config_with_tunnel("database");
+        let host = &mut config.hosts[0];
+        host.auth.private_key = Some("C:/keys/id_ed25519".into());
+        host.certificate_file = Some("C:/keys/id_ed25519-cert.pub".into());
+        host.proxy_command = Some("ssh -W %h:%p bastion".into());
+        host.custom_options = vec!["Compression=no".into()];
+        let tunnel = &mut config.tunnels[0];
+        tunnel.browser_path = Some("/admin?token=secret".into());
+        tunnel.custom_options = vec!["Compression=no".into()];
+
+        let sanitized = sanitize_for_sharing(&config);
+        let host = &sanitized.hosts[0];
+        assert_eq!(host.auth.kind, AuthType::SshAgent);
+        assert_eq!(host.auth.encrypted_password, None);
+        assert_eq!(host.auth.credential_id, None);
+        assert_eq!(host.auth.private_key, None);
+        assert_eq!(host.certificate_file, None);
+        assert_eq!(host.proxy_command, None);
+        assert!(host.custom_options.is_empty());
+        let tunnel = &sanitized.tunnels[0];
+        assert_eq!(tunnel.browser_path, None);
+        assert!(tunnel.custom_options.is_empty());
+
+        let encoded = serde_json::to_string(&sanitized).unwrap();
+        for sensitive in [
+            "encrypted-secret",
+            "credential-secret",
+            "id_ed25519",
+            "bastion",
+            "token=secret",
+            "Compression",
+        ] {
+            assert!(!encoded.contains(sensitive), "{sensitive}");
+        }
     }
 }

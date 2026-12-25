@@ -22,6 +22,7 @@ pub(crate) struct Snapshot {
     statuses: HashMap<String, TunnelStatus>,
     supervisor: SupervisorHealth,
     scheduler: supervisor::SchedulerStatus,
+    stop_epoch: u64,
 }
 
 pub(crate) fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
@@ -42,6 +43,7 @@ pub(crate) fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
         .map_err(|_| "Supervisor 状态锁不可用")?
         .clone();
     let scheduler = supervisor::scheduler_status(state);
+    let stop_epoch = state.stop_epoch.load(std::sync::atomic::Ordering::Acquire);
     Ok(Snapshot {
         path: path.display().to_string(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -52,5 +54,6 @@ pub(crate) fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
         statuses,
         supervisor,
         scheduler,
+        stop_epoch,
     })
 }

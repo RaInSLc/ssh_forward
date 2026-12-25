@@ -98,7 +98,19 @@ fn clean(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.trim().is_empty())
 }
 
-fn resolve_auth(input: &AuthInput, existing: Option<&Host>) -> Result<Auth, CoreError> {
+fn same_connection_identity(existing: &Host, draft: &HostDraft) -> bool {
+    existing.hostname == draft.hostname
+        && existing.port == draft.port
+        && existing.username == draft.username
+        && existing.jump_host_id == clean(draft.jump_host_id.clone())
+        && existing.proxy_command == clean(draft.proxy_command.clone())
+}
+
+fn resolve_auth(
+    input: &AuthInput,
+    existing: Option<&Host>,
+    draft: &HostDraft,
+) -> Result<Auth, CoreError> {
     match input {
         AuthInput::SshAgent => Ok(Auth::default()),
         AuthInput::PrivateKey { path } => {
@@ -119,7 +131,10 @@ fn resolve_auth(input: &AuthInput, existing: Option<&Host>) -> Result<Auth, Core
             {
                 Some(value) => value.to_owned(),
                 None => existing
-                    .filter(|host| host.auth.kind == AuthType::Password)
+                    .filter(|host| {
+                        host.auth.kind == AuthType::Password
+                            && same_connection_identity(host, draft)
+                    })
                     .and_then(|host| host.auth.encrypted_password.clone())
                     .ok_or_else(|| CoreError::CredentialMissing("密码认证需要输入密码".into()))?,
             };
@@ -172,7 +187,7 @@ pub fn upsert_host(
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let auth = {
         let existing = index.map(|position| &config.hosts[position]);
-        resolve_auth(&draft.auth, existing)?
+        resolve_auth(&draft.auth, existing, &draft)?
     };
 
     let host = Host {

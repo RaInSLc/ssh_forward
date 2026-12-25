@@ -1,4 +1,4 @@
-use std::{collections::HashSet, io, path::PathBuf};
+use std::{collections::HashSet, io, net::IpAddr, path::PathBuf};
 
 use thiserror::Error;
 use uuid::Uuid;
@@ -279,10 +279,8 @@ fn validate_jump_chain(config: &Config, origin: &crate::Host) -> Result<(), Conf
 }
 
 fn is_supported_bind_address(host: &str) -> bool {
-    matches!(
-        normalize_bind_address(host).as_str(),
-        "127.0.0.1" | "::1" | "localhost" | "0.0.0.0" | "::"
-    )
+    let normalized = normalize_bind_address(host);
+    normalized == "localhost" || normalized.parse::<IpAddr>().is_ok()
 }
 
 pub fn listen_addresses_conflict(left: &str, right: &str) -> bool {
@@ -291,12 +289,28 @@ pub fn listen_addresses_conflict(left: &str, right: &str) -> bool {
     if left == right {
         return true;
     }
-    let loopback = |host: &str| matches!(host, "localhost" | "127.0.0.1" | "::1");
-    loopback(&left) && loopback(&right)
-        || left == "0.0.0.0" && matches!(right.as_str(), "localhost" | "127.0.0.1")
-        || right == "0.0.0.0" && matches!(left.as_str(), "localhost" | "127.0.0.1")
-        || left == "::" && matches!(right.as_str(), "localhost" | "::1")
-        || right == "::" && matches!(left.as_str(), "localhost" | "::1")
+    let ip = |host: &str| host.parse::<IpAddr>().ok();
+    let (left_ip, right_ip) = (ip(&left), ip(&right));
+    let loopback = |host: &str, addr: Option<IpAddr>| {
+        host == "localhost" || addr.is_some_and(|value| value.is_loopback())
+    };
+    if loopback(&left, left_ip) && loopback(&right, right_ip) {
+        return true;
+    }
+    let is_v4 = |host: &str, addr: Option<IpAddr>| {
+        host == "localhost" || matches!(addr, Some(IpAddr::V4(_)))
+    };
+    let is_v6 = |host: &str, addr: Option<IpAddr>| {
+        host == "localhost" || matches!(addr, Some(IpAddr::V6(_)))
+    };
+    let wildcard_v4 =
+        |addr: Option<IpAddr>| matches!(addr, Some(IpAddr::V4(value)) if value.is_unspecified());
+    let wildcard_v6 =
+        |addr: Option<IpAddr>| matches!(addr, Some(IpAddr::V6(value)) if value.is_unspecified());
+    wildcard_v4(left_ip) && is_v4(&right, right_ip)
+        || wildcard_v4(right_ip) && is_v4(&left, left_ip)
+        || wildcard_v6(left_ip) && is_v6(&right, right_ip)
+        || wildcard_v6(right_ip) && is_v6(&left, left_ip)
 }
 
 fn normalize_bind_address(host: &str) -> String {

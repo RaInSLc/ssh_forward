@@ -1,11 +1,219 @@
-use std::path::Path;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
+    path::Path,
+    time::Duration,
+};
 
+use ssh_forward_config::{Config, Host, Tunnel, TunnelType, load};
 use ssh_forward_core::tunnel_log_path;
 use ssh_forward_ssh::rotated_log_path;
+use tauri::State;
+
+use crate::runtime::{AppState, TunnelStatus};
 
 const DIAGNOSTIC_LINE_LIMIT: usize = 200;
 const LOG_TAIL_READ_BYTES: u64 = 64 * 1024;
 const LOG_TAIL_WINDOW_GROWTH: u64 = 4;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[tauri::command]
+pub(crate) async fn check_tunnel_health(
+    name: String,
+    probe_http: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let state = state.inner().clone();
+    let should_probe = probe_http.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        build_tunnel_health_report(&state, &name, should_probe)
+    })
+    .await
+    .map_err(|error| format!("执行健康检查失败：{error}"))?
+}
+
+fn build_tunnel_health_report(
+    state: &AppState,
+    name: &str,
+    probe_http: bool,
+) -> Result<String, String> {
+    let path = state
+        .config_path
+        .lock()
+        .map_err(|_| "配置路径锁不可用")?
+        .clone();
+    let config = load(&path).map_err(|error| error.to_string())?;
+    let tunnel = config
+        .tunnels
+        .iter()
+        .find(|item| item.name == name)
+        .ok_or_else(|| format!("未找到 Tunnel '{name}'"))?;
+    let status = state
+        .runtime
+        .lock()
+        .map_err(|_| "Tunnel 运行时锁不可用")?
+        .status(&tunnel.id);
+    Ok(format_health_report(
+        &config,
+        tunnel,
+        status.as_ref(),
+        probe_http,
+    ))
+}
+
+fn format_health_report(
+    config: &Config,
+    tunnel: &Tunnel,
+    status: Option<&TunnelStatus>,
+    probe_http: bool,
+) -> String {
+    let mut lines = vec![
+        format!("=== 隧道健康检查：{} ===", tunnel.name),
+        format!("类型：{}", tunnel_type_label(tunnel.kind)),
+        format!("路由路径：{}", format_tunnel_route(config, tunnel)),
+    ];
+    let state_name = status.map_or("stopped", |item| item.state.as_str());
+    lines.push(format!("运行状态：{state_name}"));
+    if let Some(item) = status
+        && let Some(message) = item
+            .message
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+    {
+        let label = if state_name == "running" {
+            "通道告警"
+        } else {
+            "状态说明"
+        };
+        lines.push(format!("{label}：{}", message.trim()));
+    }
+    match tunnel.kind {
+        TunnelType::Remote => {
+            let remote_ep = tunnel.remote.as_ref().map_or_else(
+                || "未配置".into(),
+                |remote| format!("{}:{}", remote.host, remote.port),
+            );
+            lines.push(format!(
+                "端口监听：由远端 SSH 服务端监听 {remote_ep}，本机不监听该端口"
+            ));
+        }
+        TunnelType::Local | TunnelType::Dynamic => {
+            let probe_addr = local_probe_addr(&tunnel.local.host, tunnel.local.port);
+            match connect_local(probe_addr) {
+                Ok(mut stream) => {
+                    lines.push(format!("本地端口监听：正常（已连通 {}）", probe_addr));
+                    if probe_http && tunnel.kind == TunnelType::Local && state_name == "running" {
+                        lines.push(format!("HTTP 只读探测：{}", probe_http_head(&mut stream)));
+                    } else if probe_http && state_name != "running" {
+                        lines.push("HTTP 只读探测：已跳过（隧道未处于 running 状态）".into());
+                    }
+                }
+                Err(error) => {
+                    lines.push(format!("本地端口监听：未连通（{}：{error}）", probe_addr));
+                }
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn tunnel_type_label(kind: TunnelType) -> &'static str {
+    match kind {
+        TunnelType::Local => "本地转发 (-L)",
+        TunnelType::Remote => "远程转发 (-R)",
+        TunnelType::Dynamic => "动态代理 (-D / SOCKS5)",
+    }
+}
+
+pub(crate) fn format_tunnel_route(config: &Config, tunnel: &Tunnel) -> String {
+    let target = config.hosts.iter().find(|host| host.id == tunnel.host_id);
+    let jump = target
+        .and_then(|host| host.jump_host_id.as_deref())
+        .and_then(|jump_id| config.hosts.iter().find(|host| host.id == jump_id));
+    let target_label = target.map_or_else(|| "未知服务器".into(), host_label);
+    let hop_chain = match jump {
+        Some(jump_host) => format!(
+            "本机 -> 跳板机({}) -> 目标机({target_label})",
+            host_label(jump_host)
+        ),
+        None => format!("本机 -> 目标机({target_label})"),
+    };
+    let local_ep = format!("{}:{}", tunnel.local.host, tunnel.local.port);
+    let remote_ep = tunnel.remote.as_ref().map_or_else(
+        || "未配置".into(),
+        |remote| format!("{}:{}", remote.host, remote.port),
+    );
+    match tunnel.kind {
+        TunnelType::Local => {
+            let note = tunnel
+                .remote
+                .as_ref()
+                .filter(|remote| is_loopback_name(&remote.host))
+                .map_or_else(String::new, |remote| {
+                    format!("（注意：{} 由目标机 {target_label} 解析）", remote.host)
+                });
+            format!("{hop_chain} -> 远端服务({remote_ep})；本机监听 {local_ep}{note}")
+        }
+        TunnelType::Remote => format!(
+            "远端监听({remote_ep} @ {target_label}) -> 经 SSH 反向回传 -> 本机服务({local_ep})；链路：{hop_chain}（注意：流量由目标机返回本机）"
+        ),
+        TunnelType::Dynamic => format!(
+            "{hop_chain} -> 动态目标（SOCKS5 出口位于目标机 {target_label}）；本机监听 {local_ep}"
+        ),
+    }
+}
+
+fn host_label(host: &Host) -> String {
+    format!("{} ({}:{})", host.name, host.hostname, host.port)
+}
+
+fn is_loopback_name(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "::1" | "localhost")
+}
+
+fn local_probe_addr(host: &str, port: u16) -> SocketAddr {
+    let connect_host = match host {
+        "0.0.0.0" | "*" | "" => "127.0.0.1",
+        "::" => "::1",
+        other => other,
+    };
+    if let Ok(ip) = connect_host.parse::<IpAddr>() {
+        return SocketAddr::new(ip, port);
+    }
+    (connect_host, port)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut iter| iter.next())
+        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port)))
+}
+
+fn connect_local(addr: SocketAddr) -> std::io::Result<TcpStream> {
+    let stream = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT)?;
+    let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(PROBE_TIMEOUT));
+    Ok(stream)
+}
+
+fn probe_http_head(stream: &mut TcpStream) -> String {
+    const REQUEST: &[u8] = b"HEAD / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    if let Err(error) = stream.write_all(REQUEST) {
+        return format!("发送 HEAD 请求失败（{error}）");
+    }
+    let mut reader = BufReader::new(stream.take(256));
+    let mut status_line = String::new();
+    match reader.read_line(&mut status_line) {
+        Ok(0) => "远端未返回 HTTP 响应（非 HTTP 服务或连接已关闭）".into(),
+        Ok(_) => {
+            let trimmed = status_line.trim();
+            if trimmed.starts_with("HTTP/") {
+                format!("已响应（{trimmed}）")
+            } else {
+                "端口已连通，但首行非标准 HTTP 状态行".into()
+            }
+        }
+        Err(error) => format!("读取响应超时或失败（{error}）"),
+    }
+}
 
 pub(crate) fn read_log_tail(path: &Path) -> Option<String> {
     let file = std::fs::File::open(path).ok()?;
@@ -97,5 +305,89 @@ mod tests {
     #[test]
     fn missing_log_has_no_tail() {
         assert!(read_log_tail(&temp_dir("missing").join("missing.log")).is_none());
+    }
+
+    #[test]
+    fn formats_jump_and_remote_tunnel_routes() {
+        let mut config = Config::default();
+        let jump = Host {
+            id: "jump-1".into(),
+            name: "bastion".into(),
+            hostname: "10.0.0.1".into(),
+            port: 22,
+            username: "ops".into(),
+            auth: ssh_forward_config::Auth::default(),
+            jump_host_id: None,
+            proxy_command: None,
+            identities_only: None,
+            certificate_file: None,
+            compression: None,
+            custom_options: vec![],
+            enabled: true,
+        };
+        let target = Host {
+            id: "target-1".into(),
+            name: "app".into(),
+            hostname: "10.0.1.2".into(),
+            port: 2222,
+            username: "app".into(),
+            auth: ssh_forward_config::Auth::default(),
+            jump_host_id: Some("jump-1".into()),
+            proxy_command: None,
+            identities_only: None,
+            certificate_file: None,
+            compression: None,
+            custom_options: vec![],
+            enabled: true,
+        };
+        config.hosts = vec![jump, target];
+        let local_tunnel = Tunnel {
+            id: "t-local".into(),
+            name: "web".into(),
+            kind: TunnelType::Local,
+            host_id: "target-1".into(),
+            local: ssh_forward_config::Endpoint {
+                host: "127.0.0.1".into(),
+                port: 8080,
+            },
+            remote: Some(ssh_forward_config::Endpoint {
+                host: "127.0.0.1".into(),
+                port: 80,
+            }),
+            gateway_ports: false,
+            custom_options: vec![],
+            auto_start: false,
+            auto_reconnect: true,
+            auto_open_browser: false,
+            browser_path: None,
+            enabled: true,
+        };
+        let local_route = format_tunnel_route(&config, &local_tunnel);
+        assert!(local_route.contains("跳板机(bastion (10.0.0.1:22))"));
+        assert!(local_route.contains("目标机(app (10.0.1.2:2222))"));
+        assert!(local_route.contains("由目标机"));
+
+        let mut remote_tunnel = local_tunnel;
+        remote_tunnel.kind = TunnelType::Remote;
+        let remote_route = format_tunnel_route(&config, &remote_tunnel);
+        assert!(remote_route.contains("反向回传"));
+        assert!(remote_route.contains("由目标机返回本机"));
+    }
+
+    #[test]
+    fn http_head_probe_reads_status_line_without_body() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut req = [0u8; 128];
+            let _ = conn.read(&mut req);
+            let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecret");
+        });
+        let mut client = connect_local(addr).unwrap();
+        let result = probe_http_head(&mut client);
+        server.join().unwrap();
+        assert!(result.contains("HTTP/1.1 200 OK"));
+        assert!(!result.contains("secret"));
     }
 }

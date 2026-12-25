@@ -47,6 +47,7 @@ class SshSession(paramiko.ServerInterface):
         self.endpoint = endpoint
         self.channels = {}
         self.reverse_listener = None
+        self.transport = None
 
     def get_allowed_auths(self, _username):
         return "password" if self.endpoint.password else "publickey"
@@ -73,8 +74,36 @@ class SshSession(paramiko.ServerInterface):
         if (address, port) != self.endpoint.reverse_address:
             return False
         time.sleep(1.8)
-        self.reverse_listener = socket.create_server((address, port))
+        listener = socket.create_server((address, port))
+        listener.settimeout(0.2)
+        self.reverse_listener = listener
+        threading.Thread(target=self.accept_forwarded, daemon=True).start()
         return port
+
+    def accept_forwarded(self):
+        while not self.endpoint.done.is_set() and self.reverse_listener is not None:
+            try:
+                connection, origin = self.reverse_listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(
+                target=self.forward_connection,
+                args=(connection, origin),
+                daemon=True,
+            ).start()
+
+    def forward_connection(self, connection, origin):
+        try:
+            with connection:
+                channel = self.transport.open_forwarded_tcpip_channel(
+                    origin, self.endpoint.reverse_address
+                )
+                with channel:
+                    pipe(channel, connection)
+        except (EOFError, OSError, paramiko.SSHException):
+            return
 
     def close(self):
         if self.reverse_listener is not None:
@@ -118,6 +147,7 @@ class SshEndpoint:
         with paramiko.Transport(connection) as transport:
             transport.add_server_key(self.host_key)
             server = SshSession(self)
+            server.transport = transport
             try:
                 transport.start_server(server=server)
                 while transport.is_active() and not self.done.is_set():
@@ -138,20 +168,27 @@ def relay(channel, target):
     with channel:
         try:
             with socket.create_connection(target, timeout=5) as upstream:
-                while True:
-                    inputs, _, _ = select.select([channel, upstream], [], [], 5)
-                    if not inputs:
-                        if channel.closed:
-                            break
-                        continue
-                    for source in inputs:
-                        chunk = source.recv(65536)
-                        if not chunk:
-                            return
-                        destination = upstream if source is channel else channel
-                        destination.sendall(chunk)
+                pipe(channel, upstream)
         except (EOFError, OSError, paramiko.SSHException):
             return
+
+
+def pipe(channel, upstream):
+    try:
+        while True:
+            inputs, _, _ = select.select([channel, upstream], [], [], 5)
+            if not inputs:
+                if channel.closed:
+                    break
+                continue
+            for source in inputs:
+                chunk = source.recv(65536)
+                if not chunk:
+                    return
+                destination = upstream if source is channel else channel
+                destination.sendall(chunk)
+    except (EOFError, OSError, paramiko.SSHException):
+        return
 
 
 def windows_credential(password):

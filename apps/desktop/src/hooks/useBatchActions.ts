@@ -9,6 +9,18 @@ export const MAX_HOST_CONCURRENCY = 3;
 export const MAX_GLOBAL_CONCURRENCY = 6;
 export const BATCH_CONCURRENCY = MAX_HOST_CONCURRENCY;
 
+function isCancelError(error: unknown): boolean {
+  const text = String(error);
+  return text.includes("已取消") || text.includes("被取消") || /cancel(?:led|ed)/i.test(text);
+}
+
+function tunnelHostKeys(tunnel: Tunnel, hosts: Snapshot["config"]["hosts"]): string[] {
+  const keys: string[] = [tunnel.host_id];
+  const jumpHostId = hosts.find((host) => host.id === tunnel.host_id)?.jump_host_id;
+  if (jumpHostId && jumpHostId !== tunnel.host_id) keys.push(jumpHostId);
+  return keys;
+}
+
 function formatInFlightResult(command: BatchCommand, names: string[]): string {
   const verb = command === "start_tunnel" ? "启动" : "停止";
   if (names.length <= 1) {
@@ -73,6 +85,10 @@ export function useBatchActions(
         const pending = [...queue];
         const activeNames: string[] = [];
         const activeByHost = new Map<string, number>();
+        const stopEpoch = latest.stopEpoch;
+        const hostKeysOf = (tunnel: Tunnel) => tunnelHostKeys(tunnel, latest.config.hosts);
+        const canDispatch = (tunnel: Tunnel) => hostKeysOf(tunnel)
+          .every((key) => (activeByHost.get(key) ?? 0) < MAX_HOST_CONCURRENCY);
         let activeTotal = 0;
         const syncInFlight = () => {
           if (activeNames.length > 0) {
@@ -88,17 +104,21 @@ export function useBatchActions(
             }
             if (cancel.current) return;
             while (activeTotal < MAX_GLOBAL_CONCURRENCY && pending.length > 0) {
-              const nextIndex = pending.findIndex(
-                (item) => (activeByHost.get(item.host_id) ?? 0) < MAX_HOST_CONCURRENCY,
-              );
+              const nextIndex = pending.findIndex(canDispatch);
               if (nextIndex < 0) break;
               const [tunnel] = pending.splice(nextIndex, 1);
+              const keys = hostKeysOf(tunnel);
               activeTotal += 1;
-              activeByHost.set(tunnel.host_id, (activeByHost.get(tunnel.host_id) ?? 0) + 1);
+              for (const key of keys) {
+                activeByHost.set(key, (activeByHost.get(key) ?? 0) + 1);
+              }
               activeNames.push(tunnel.name);
               syncInFlight();
 
-              void invoke(command, { name: tunnel.name })
+              const payload = command === "start_tunnel"
+                ? { name: tunnel.name, ...(stopEpoch !== undefined ? { expectedStopEpoch: stopEpoch } : {}) }
+                : { name: tunnel.name };
+              void invoke(command, payload)
                 .then(() => {
                   succeeded += 1;
                   if (command === "start_tunnel") startedIds.push(tunnel.id);
@@ -106,12 +126,18 @@ export function useBatchActions(
                 .catch((error) => {
                   failures.push(`${tunnel.name}: ${String(error)}`);
                   failedItems.push(tunnel);
+                  if (command === "start_tunnel" && isCancelError(error)) {
+                    cancel.current = true;
+                    setCancelRequested(true);
+                  }
                 })
                 .finally(() => {
                   activeTotal -= 1;
-                  const count = (activeByHost.get(tunnel.host_id) ?? 1) - 1;
-                  if (count <= 0) activeByHost.delete(tunnel.host_id);
-                  else activeByHost.set(tunnel.host_id, count);
+                  for (const key of keys) {
+                    const count = (activeByHost.get(key) ?? 1) - 1;
+                    if (count <= 0) activeByHost.delete(key);
+                    else activeByHost.set(key, count);
+                  }
                   const pos = activeNames.indexOf(tunnel.name);
                   if (pos >= 0) activeNames.splice(pos, 1);
                   setProgress({ done: succeeded + skipped + failures.length, total: items.length });

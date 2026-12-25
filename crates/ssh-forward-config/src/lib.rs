@@ -18,6 +18,22 @@ pub use validation::{ConfigError, listen_addresses_conflict, validate};
 pub const CONFIG_VERSION: u32 = 2;
 static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+/// 生成可安全分享的配置副本：清除凭据、私钥路径、代理命令与自定义选项等敏感字段。
+pub fn sanitize_for_sharing(config: &Config) -> Config {
+    let mut sanitized = config.clone();
+    for host in &mut sanitized.hosts {
+        host.auth = Auth::default();
+        host.certificate_file = None;
+        host.proxy_command = None;
+        host.custom_options.clear();
+    }
+    for tunnel in &mut sanitized.tunnels {
+        tunnel.browser_path = None;
+        tunnel.custom_options.clear();
+    }
+    sanitized
+}
+
 pub fn load(path: &Path) -> Result<Config, ConfigError> {
     if !path.exists() {
         return Ok(Config::default());

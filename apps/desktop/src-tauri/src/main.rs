@@ -98,6 +98,7 @@ fn main() {
             commands::delete_tunnel,
             commands::start_tunnel,
             commands::get_tunnel_diagnostics,
+            diagnostics::check_tunnel_health,
             commands::open_tunnel_in_browser,
             commands::stop_tunnel,
             commands::restart_app,
