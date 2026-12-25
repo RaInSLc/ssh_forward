@@ -10,8 +10,7 @@ use tauri::State;
 
 use crate::{
     inputs::{HostInput, host_draft},
-    key_provisioning_process::{connection_arguments, run_ssh},
-    platform::{prefetch_host_key, unprotect_password},
+    key_provisioning_process::{prepare_connection, run_ssh},
     runtime::AppState,
 };
 
@@ -55,7 +54,7 @@ fn test_host_connection_sync(
         .and_then(|name| config.hosts.iter().find(|item| item.name == name))
         .or_else(|| config.hosts.iter().find(|item| item.name == draft.name));
 
-    let (auth_kind, private_key, password) = match draft.auth {
+    let (auth_kind, private_key, credential) = match draft.auth {
         AuthInput::SshAgent => (AuthType::SshAgent, None, None),
         AuthInput::PrivateKey { path } => (AuthType::PrivateKey, Some(path), None),
         AuthInput::Password { encrypted_password } => {
@@ -63,11 +62,7 @@ fn test_host_connection_sync(
                 .as_deref()
                 .or_else(|| existing.and_then(|host| host.auth.encrypted_password.as_deref()))
                 .ok_or("请输入密码后再测试连接")?;
-            (
-                AuthType::Password,
-                None,
-                Some(unprotect_password(encrypted)?),
-            )
+            (AuthType::Password, None, Some(encrypted.to_owned()))
         }
     };
 
@@ -83,7 +78,7 @@ fn test_host_connection_sync(
             kind: auth_kind,
             private_key,
             credential_id: None,
-            encrypted_password: None,
+            encrypted_password: credential,
         },
         jump_host_id: draft.jump_host_id,
         proxy_command: draft.proxy_command,
@@ -103,18 +98,8 @@ fn test_host_connection_sync(
     }
 
     let known_hosts = ssh_forward_core::known_hosts_path(&path);
-    if config.settings.host_key_policy.should_prefetch() {
-        prefetch_host_key(&candidate, &known_hosts)?;
-    }
-
-    let args = connection_arguments(
-        &config,
-        &candidate,
-        Some(&known_hosts),
-        password.is_some(),
-        candidate.auth.private_key.as_deref().map(Path::new),
-    )?;
-    let output = run_ssh(args, Some("true"), None, password.as_deref())?;
+    let command = prepare_connection(&config, &candidate, Some(&known_hosts), None)?;
+    let output = run_ssh(command, "true", None)?;
     if output.status.success() {
         Ok(format!(
             "连接测试通过：{}@{}:{}",
@@ -154,14 +139,23 @@ pub(crate) fn export_sanitized_config(state: State<'_, AppState>) -> Result<Stri
         .map_err(|_| "配置路径锁不可用")?
         .clone();
     let mut config = load(&path).map_err(|error| error.to_string())?;
-    for host in &mut config.hosts {
-        if host.auth.kind == AuthType::Password {
-            host.auth.kind = AuthType::SshAgent;
-        }
-        host.auth.encrypted_password = None;
-        host.auth.credential_id = None;
-    }
+    sanitize_config(&mut config);
     serde_json::to_string_pretty(&config).map_err(|error| format!("无法序列化导出配置：{error}"))
+}
+
+fn sanitize_config(config: &mut ssh_forward_config::Config) {
+    for host in &mut config.hosts {
+        host.auth = Auth::default();
+        host.certificate_file = None;
+        host.proxy_command = None;
+        host.custom_options.clear();
+    }
+    for tunnel in &mut config.tunnels {
+        if tunnel.browser_path.take().is_some() {
+            tunnel.auto_open_browser = false;
+        }
+        tunnel.custom_options.clear();
+    }
 }
 
 pub(crate) fn parse_ssh_config(content: &str, home: &Path) -> Vec<SshConfigHostCandidate> {
@@ -339,5 +333,64 @@ Host db-box
         );
         assert_eq!(parsed[1].name, "db-box");
         assert_eq!(parsed[1].port, 22);
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::sanitize_config;
+    use ssh_forward_config::{AuthType, Config};
+
+    #[test]
+    fn export_clears_credentials_and_paths_but_keeps_jump_relationships() {
+        let mut config: Config = serde_json::from_value(serde_json::json!({
+            "version": 2,
+            "hosts": [
+                {
+                    "id": "57849f68-391f-4a8c-865f-b956b870544d", "name": "jump",
+                    "hostname": "jump.example", "username": "jump",
+                    "auth": {"type": "private_key", "private_key": "private-key-file"},
+                    "certificate_file": "certificate-file",
+                    "custom_options": ["IdentityFile=another-identity"]
+                },
+                {
+                    "id": "1c581b9e-8eb7-4c25-9891-b59feb459944", "name": "target",
+                    "hostname": "target.example", "username": "target",
+                    "jump_host_id": "57849f68-391f-4a8c-865f-b956b870544d",
+                    "auth": {"type": "password", "encrypted_password": "ciphertext"}
+                }
+            ],
+            "tunnels": [{
+                "id": "eff19849-23eb-4315-82e7-b61be3fe465d", "name": "service",
+                "host_id": "1c581b9e-8eb7-4c25-9891-b59feb459944", "type": "local",
+                "local": {"host": "127.0.0.1", "port": 18080},
+                "remote": {"host": "127.0.0.1", "port": 8080},
+                "auto_open_browser": true, "browser_path": "/example-access-code",
+                "custom_options": ["IdentityFile=extra-entry"]
+            }]
+        }))
+        .unwrap();
+        config.hosts[0].proxy_command = Some("example-proxy".into());
+
+        sanitize_config(&mut config);
+
+        assert_eq!(
+            config.hosts[1].jump_host_id.as_deref(),
+            Some(config.hosts[0].id.as_str())
+        );
+        assert_eq!(config.tunnels[0].host_id, config.hosts[1].id);
+        for host in &config.hosts {
+            assert_eq!(host.auth.kind, AuthType::SshAgent);
+            assert!(host.auth.private_key.is_none());
+            assert!(host.auth.encrypted_password.is_none());
+            assert!(host.auth.credential_id.is_none());
+            assert!(host.certificate_file.is_none());
+            assert!(host.proxy_command.is_none());
+            assert!(host.custom_options.is_empty());
+        }
+        let tunnel = &config.tunnels[0];
+        assert!(tunnel.browser_path.is_none() && !tunnel.auto_open_browser);
+        assert!(tunnel.custom_options.is_empty());
+        ssh_forward_config::validate(&config).unwrap();
     }
 }

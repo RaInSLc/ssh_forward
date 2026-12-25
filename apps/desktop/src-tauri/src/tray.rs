@@ -4,7 +4,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
-use crate::runtime::{AppState, ForwardControl, cleanup_forwards};
+use crate::runtime::{AppState, cleanup_forwards, stop_all_forwards};
 
 const MENU_SHOW: &str = "tray_show";
 const MENU_STOP_ALL: &str = "tray_stop_all";
@@ -22,25 +22,9 @@ fn stop_all_tunnels(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    crate::supervisor::clear_pending(&state);
-    let forwards = if let Ok(mut runtime) = state.runtime.lock() {
-        let ids = runtime.active_ids();
-        let mut collected = Vec::new();
-        for id in ids {
-            if let Some(forward) = runtime.cancel(&id) {
-                collected.push((id, forward));
-            }
-        }
-        collected
-    } else {
-        Vec::new()
-    };
-    for (id, mut forward) in forwards {
-        let err = forward.stop_forward().err();
-        if let Ok(mut runtime) = state.runtime.lock() {
-            runtime.finish_stop(&id, err);
-        }
-    }
+    let state = state.inner().clone();
+    // 停止可能等待 stderr 读取线程收尾，放到后台线程避免冻结托盘菜单与 UI。
+    std::thread::spawn(move || stop_all_forwards(&state));
 }
 
 pub(crate) fn setup_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {

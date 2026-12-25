@@ -47,6 +47,23 @@ fn tunnel_draft(name: &str, host_name: &str) -> TunnelDraft {
 }
 
 #[test]
+fn disabled_tunnel_does_not_reserve_its_local_port() {
+    let path = scratch_path("disabled-port.json");
+    upsert_host(&path, None, host_draft("alpha")).unwrap();
+    let mut existing = tunnel_draft("existing", "alpha");
+    existing.enabled = false;
+    upsert_tunnel(&path, None, existing).unwrap();
+    upsert_tunnel(&path, None, tunnel_draft("second", "alpha")).unwrap();
+    let mut enable = tunnel_draft("existing", "alpha");
+    enable.enabled = true;
+    assert!(matches!(
+        upsert_tunnel(&path, Some("existing"), enable),
+        Err(CoreError::Conflict(_))
+    ));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn creates_and_updates_a_host_without_touching_its_id() {
     let path = scratch_path("host.json");
     let created = upsert_host(&path, None, host_draft("alpha")).unwrap();

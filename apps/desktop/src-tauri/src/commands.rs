@@ -1,18 +1,16 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::path::{Path, PathBuf};
 
-use serde::Serialize;
 use ssh_forward_config::{Config, ConfigLock, Host, Settings, Tunnel, load, validate};
-use ssh_forward_core::{
-    known_hosts_path, remove_host, remove_tunnel, tunnel_log_path, upsert_host, upsert_tunnel,
-};
+use ssh_forward_core::{remove_host, remove_tunnel, tunnel_log_path, upsert_host, upsert_tunnel};
 use tauri::{AppHandle, State};
 
 use crate::{
     diagnostics::{read_log_tail, remove_tunnel_logs},
     inputs::{HostInput, SettingsInput, TunnelInput, host_draft, tunnel_draft},
     orchestration::{StartSource, start_by_id},
-    platform::{open_in_browser, platform_name, save_config_path},
-    runtime::{AppState, ForwardControl, SupervisorHealth, TunnelStatus, statuses_by_name},
+    platform::{open_in_browser, save_config_path},
+    runtime::{AppState, ForwardControl},
+    snapshot::{Snapshot, load_snapshot},
     supervisor,
 };
 
@@ -81,20 +79,6 @@ pub(crate) async fn commit_host_private_key(
     .map_err(|error| format!("私钥认证提交后台任务失败：{error}"))?
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Snapshot {
-    path: String,
-    version: String,
-    platform: String,
-    supports_password_auth: bool,
-    known_hosts_path: String,
-    config: Config,
-    statuses: HashMap<String, TunnelStatus>,
-    supervisor: SupervisorHealth,
-    scheduler: supervisor::SchedulerStatus,
-}
-
 fn config_path(state: &AppState) -> Result<PathBuf, String> {
     state
         .config_path
@@ -103,36 +87,12 @@ fn config_path(state: &AppState) -> Result<PathBuf, String> {
         .map_err(|_| "配置路径锁不可用".into())
 }
 
-fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
-    let path = config_path(state)?;
-    let config = load(&path).map_err(|error| error.to_string())?;
-    let statuses = state
-        .runtime
-        .lock()
-        .map_err(|_| "Tunnel 运行时锁不可用")
-        .map(|runtime| statuses_by_name(&runtime, &config))?;
-    let supervisor = state
-        .supervisor_health
-        .lock()
-        .map_err(|_| "Supervisor 状态锁不可用")?
-        .clone();
-    let scheduler = supervisor::scheduler_status(state);
-    Ok(Snapshot {
-        path: path.display().to_string(),
-        version: env!("CARGO_PKG_VERSION").into(),
-        platform: platform_name().into(),
-        supports_password_auth: cfg!(windows),
-        known_hosts_path: known_hosts_path(&path).display().to_string(),
-        config,
-        statuses,
-        supervisor,
-        scheduler,
-    })
-}
-
 #[tauri::command]
-pub(crate) fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
-    load_snapshot(&state)
+pub(crate) async fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || load_snapshot(&state))
+        .await
+        .map_err(|error| format!("读取配置快照失败：{error}"))?
 }
 
 #[tauri::command]
@@ -272,16 +232,32 @@ pub(crate) fn edit_host(
         .config_operation
         .lock()
         .map_err(|_| "配置操作锁不可用")?;
-    let host = upsert_host(
-        &config_path(&state)?,
-        Some(&original_name),
-        host_draft(input)?,
-    )
-    .map_err(|error| error.to_string())?;
+    let path = config_path(&state)?;
+    ensure_host_editable(&state, &path, &original_name)?;
+    let host = upsert_host(&path, Some(&original_name), host_draft(input)?)
+        .map_err(|error| error.to_string())?;
     state
         .config_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     Ok(host)
+}
+
+fn ensure_host_editable(state: &AppState, path: &Path, original_name: &str) -> Result<(), String> {
+    let config = load(path).map_err(|error| error.to_string())?;
+    let host = config
+        .hosts
+        .iter()
+        .find(|host| host.name == original_name)
+        .ok_or_else(|| format!("未找到服务器 '{original_name}'"))?;
+    let runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
+    if config
+        .tunnels
+        .iter()
+        .any(|tunnel| tunnel.host_id == host.id && runtime.is_active(&tunnel.id))
+    {
+        return Err("请先停止该服务器关联的 Tunnel 再编辑".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -401,11 +377,18 @@ pub(crate) async fn start_tunnel(name: String, state: State<'_, AppState>) -> Re
 }
 
 #[tauri::command]
-pub(crate) fn get_tunnel_diagnostics(
+pub(crate) async fn get_tunnel_diagnostics(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let (path, _, tunnel) = tunnel_by_name(&state, &name)?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || diagnostics_for(&state, &name))
+        .await
+        .map_err(|error| format!("读取诊断日志失败：{error}"))?
+}
+
+fn diagnostics_for(state: &AppState, name: &str) -> Result<String, String> {
+    let (path, _, tunnel) = tunnel_by_name(state, name)?;
     if let Ok(runtime) = state.runtime.lock()
         && let Some(forward) = runtime.running(&tunnel.id)
     {
@@ -452,9 +435,13 @@ pub(crate) async fn stop_tunnel(name: String, state: State<'_, AppState>) -> Res
 }
 
 #[tauri::command]
-pub(crate) fn restart_app(state: State<'_, AppState>, app: AppHandle) {
-    crate::runtime::cleanup_forwards(&state);
+#[allow(unreachable_code)]
+pub(crate) async fn restart_app(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
+    let state = state.inner().clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || crate::runtime::cleanup_forwards(&state))
+        .await;
     app.restart();
+    Ok(())
 }
 
 fn stop_by_id(state: &AppState, id: &str) -> Result<(), String> {

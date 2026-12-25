@@ -90,7 +90,7 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
       const json = await invoke<string>("export_sanitized_config");
       try {
         await navigator.clipboard.writeText(json);
-        setToolsMessage("已复制脱敏配置 JSON 到剪贴板（已移除所有加密密码字段，可安全迁移备份）");
+        setToolsMessage("已复制脱敏配置 JSON。已移除凭据、密钥路径、服务访问路径和自定义 SSH 参数，需重新配置认证。");
       } catch {
         const blob = new Blob([json], { type: "application/json" });
         const url = URL.createObjectURL(blob);
@@ -99,7 +99,7 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
         link.download = "ssh-forward-config-sanitized.json";
         link.click();
         URL.revokeObjectURL(url);
-        setToolsMessage("已下载脱敏配置文件 ssh-forward-config-sanitized.json");
+        setToolsMessage("已下载脱敏配置文件。已移除凭据、密钥路径、服务访问路径和自定义 SSH 参数，需重新配置认证。");
       }
     } catch (err) {
       setToolsMessage(`导出脱敏配置失败：${String(err)}`);

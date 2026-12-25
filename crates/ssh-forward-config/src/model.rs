@@ -68,11 +68,6 @@ pub enum HostKeyPolicy {
 }
 
 impl HostKeyPolicy {
-    /// 是否需要在连接前主动预登记 Host Key。
-    pub fn should_prefetch(self) -> bool {
-        matches!(self, Self::AcceptNew)
-    }
-
     /// 传给 OpenSSH `StrictHostKeyChecking` 的取值。
     pub fn openssh_value(self) -> &'static str {
         match self {

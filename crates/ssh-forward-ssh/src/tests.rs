@@ -4,7 +4,7 @@ use ssh_forward_config::{
     Auth, AuthType, Endpoint, Host, HostKeyPolicy, Settings, Tunnel, TunnelType,
 };
 
-use crate::{ForwardSpec, check_local_port, openssh_arguments, rotated_log_path};
+use crate::{ConnectionSpec, ForwardSpec, check_local_port, rotated_log_path};
 
 fn spec<'a>(
     settings: &'a Settings,
@@ -17,10 +17,22 @@ fn spec<'a>(
         host,
         tunnel,
         jump_host,
-        password: None,
         known_hosts: None,
         log_path: None,
     }
+}
+
+fn openssh_arguments(spec: &ForwardSpec<'_>) -> Vec<String> {
+    let mut arguments = crate::arguments::forward_arguments(spec.tunnel);
+    arguments.extend(crate::connection::connection_arguments(
+        spec.settings,
+        spec.host,
+        spec.known_hosts,
+        None,
+        false,
+        &spec.tunnel.custom_options,
+    ));
+    arguments
 }
 
 fn sample_host() -> Host {
@@ -128,20 +140,54 @@ fn local_port_check_accepts_bracketed_and_unbracketed_ipv6() {
 }
 
 #[test]
-fn brackets_ipv6_ssh_and_jump_destinations_once() {
-    let settings = Settings::default();
-    let mut host = sample_host();
-    host.hostname = "2001:db8::2".into();
+fn each_hop_receives_its_own_identity_and_host_key_policy() {
+    let settings = Settings {
+        host_key_policy: HostKeyPolicy::Strict,
+        ..Settings::default()
+    };
+    let mut target = sample_host();
+    target.hostname = "2001:db8::2".into();
+    target.auth.kind = AuthType::PrivateKey;
+    target.auth.private_key = Some("target key".into());
     let mut jump = sample_host();
     jump.hostname = "[2001:db8::1]".into();
     jump.username = "jump".into();
-    let tunnel = sample_tunnel(&host.id);
-    let args = openssh_arguments(&spec(&settings, &host, &tunnel, Some(&jump)));
+    jump.auth.kind = AuthType::PrivateKey;
+    jump.auth.private_key = Some("jump key".into());
+    jump.certificate_file = Some("jump-cert.pub".into());
+    let spec = ConnectionSpec {
+        settings: &settings,
+        host: &target,
+        jump_host: Some(&jump),
+        known_hosts: Some(Path::new("known hosts")),
+    };
+    let prepared = spec.prepare(vec![], None, &[]).unwrap();
+    let target_args: Vec<_> = prepared
+        .get_args()
+        .map(|arg| arg.to_string_lossy())
+        .collect();
     assert!(
-        args.windows(2)
-            .any(|pair| pair == ["-J", "jump@[2001:db8::1]:2222"])
+        target_args
+            .iter()
+            .any(|arg| arg.starts_with("ProxyCommand="))
     );
-    assert_eq!(args.last().map(String::as_str), Some("alice@[2001:db8::2]"));
+    assert!(target_args.iter().any(|arg| arg == "target key"));
+    assert!(!target_args.iter().any(|arg| arg == "jump key"));
+    assert_eq!(target_args.last().unwrap(), "alice@[2001:db8::2]");
+
+    let jump_args = crate::jump::arguments(&spec, &jump);
+    assert_eq!(forward_value(&jump_args, "-W"), "[2001:db8::2]:2222");
+    assert_eq!(forward_value(&jump_args, "-i"), "jump key");
+    assert!(jump_args.contains(&"CertificateFile=\"jump-cert.pub\"".into()));
+    assert!(!jump_args.contains(&"target key".into()));
+    assert_eq!(jump_args.last().unwrap(), "jump@[2001:db8::1]");
+    for option in [
+        "StrictHostKeyChecking=yes",
+        "UserKnownHostsFile=\"known hosts\"",
+    ] {
+        assert!(target_args.iter().any(|arg| arg == option));
+        assert!(jump_args.iter().any(|arg| arg == option));
+    }
 }
 
 #[test]
@@ -177,7 +223,7 @@ fn maps_host_key_policy_and_known_hosts() {
         request.known_hosts = Some(Path::new("private-known-hosts"));
         let args = openssh_arguments(&request);
         assert!(args.contains(&expected.into()));
-        assert!(args.contains(&"UserKnownHostsFile=private-known-hosts".into()));
+        assert!(args.contains(&"UserKnownHostsFile=\"private-known-hosts\"".into()));
     }
 }
 
@@ -225,16 +271,21 @@ fn rotated_path_appends_suffix() {
 }
 
 #[test]
-fn askpass_platform_behavior_is_explicit_and_raii_cleaned() {
-    let prepared = crate::askpass::prepare(Some("secret"));
-    #[cfg(windows)]
-    {
-        let script = prepared.unwrap().unwrap();
-        let path = script.path().to_path_buf();
-        assert!(path.exists());
-        drop(script);
-        assert!(!path.exists());
+fn remote_forward_reports_success_only_for_the_requested_binding() {
+    let host = sample_host();
+    let mut tunnel = sample_tunnel(&host.id);
+    tunnel.kind = TunnelType::Remote;
+    let mut diagnostics = crate::logging::Diagnostics::new(None);
+    diagnostics.expect_remote_forward(&tunnel);
+    for line in [
+        "debug1: remote forward success for: listen 127.0.0.1:1234, connect 127.0.0.1:18080",
+        "debug1: remote forward failure for: listen 127.0.0.1:8080, connect 127.0.0.1:18080",
+    ] {
+        diagnostics.record(line);
+        assert!(!diagnostics.remote_forward_confirmed());
     }
-    #[cfg(not(windows))]
-    assert!(prepared.is_err());
+    diagnostics.record(
+        "debug1: remote forward success for: listen 127.0.0.1:8080, connect 127.0.0.1:18080",
+    );
+    assert!(diagnostics.remote_forward_confirmed());
 }

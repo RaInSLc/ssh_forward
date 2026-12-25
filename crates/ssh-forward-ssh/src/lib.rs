@@ -1,5 +1,7 @@
 mod arguments;
 mod askpass;
+mod connection;
+mod jump;
 mod logging;
 mod process;
 
@@ -14,7 +16,8 @@ use std::path::Path;
 use ssh_forward_config::{Host, Settings, Tunnel};
 use thiserror::Error;
 
-pub use arguments::{check_local_port, openssh_arguments};
+pub use arguments::check_local_port;
+pub use connection::ConnectionSpec;
 pub use logging::rotated_log_path;
 pub use process::{OpenSshForward, SshExitReport};
 #[cfg(windows)]
@@ -58,9 +61,13 @@ pub struct ForwardSpec<'a> {
     pub host: &'a Host,
     pub tunnel: &'a Tunnel,
     pub jump_host: Option<&'a Host>,
-    pub password: Option<&'a str>,
     pub known_hosts: Option<&'a Path>,
     pub log_path: Option<&'a Path>,
+}
+
+pub fn dispatch_ssh_helper() {
+    jump::dispatch();
+    askpass::dispatch();
 }
 
 #[cfg(test)]

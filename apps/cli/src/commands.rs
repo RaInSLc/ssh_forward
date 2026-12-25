@@ -153,7 +153,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Start { tunnel } => {
             let config = load(&cli.config)?;
             let paths = runtime_paths_for(&config, &cli.config, &tunnel)?;
-            let mut forward = start_tunnel(&config, &tunnel, paths.options(None))?;
+            let mut forward = start_tunnel(&config, &tunnel, paths.options())?;
             println!(
                 "Tunnel '{tunnel}' started with OpenSSH process {}. Press Ctrl+C to stop.",
                 forward.id()
@@ -253,7 +253,7 @@ mod tests {
         assert!(!paths.known_hosts().to_string_lossy().contains(".ssh"));
         let expected_log = format!("E:/tmp/ssh-forward-cli-fixture/logs/tunnel-{TUNNEL_ID}.log");
         assert_eq!(paths.log_path(), Path::new(&expected_log));
-        let options = paths.options(None);
+        let options = paths.options();
         assert!(options.known_hosts.is_some());
         assert!(options.log_path.is_some());
     }

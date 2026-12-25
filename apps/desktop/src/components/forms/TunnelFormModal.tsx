@@ -95,9 +95,12 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
       {advancedMode && <div className="accordion-section"><button type="button" className="accordion-toggle"
         onClick={() => setShowAdvanced(!showAdvanced)}><span>{showAdvanced ? "▼" : "▶"} 隧道高级参数</span></button>
         {showAdvanced && <div className="accordion-content">
-          {form.kind === "local" && <label className="check"><input type="checkbox" checked={form.gatewayPorts}
+          {form.kind === "local" && <><label className="check"><input type="checkbox" checked={form.gatewayPorts}
             onChange={(event) => patch({ gatewayPorts: event.target.checked })} />
-            开启网关端口转发 (-g / GatewayPorts，允许局域网设备连接本地监听端口)</label>}
+            开启网关端口转发 (-g / GatewayPorts，允许局域网设备连接本地监听端口)</label>
+            {form.gatewayPorts && isBrowserLoopbackHost(form.localHost) && <small className="field-hint field-hint-warn">
+              当前监听地址是回环地址，-g 不会让局域网设备访问；如需共享请把本地监听地址改为 0.0.0.0。
+            </small>}</>}
           <label>自定义 OpenSSH 选项 (-o 参数，每行一条)<textarea rows={2}
             value={form.customOptionsText} placeholder="AddressFamily=inet"
             onChange={(event) => patch({ customOptionsText: event.target.value })} /></label>

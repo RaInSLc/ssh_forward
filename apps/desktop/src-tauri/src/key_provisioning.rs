@@ -9,9 +9,8 @@ use ssh_forward_config::{Auth, AuthType, ConfigLock, Host, load, save};
 
 use crate::{
     key_provisioning_process::{
-        command_output, command_output_with_input, connection_arguments, run_ssh,
+        command_output, command_output_with_input, prepare_connection, run_ssh,
     },
-    platform::{prefetch_host_key, unprotect_password},
     runtime::AppState,
 };
 
@@ -98,17 +97,8 @@ pub(crate) fn deploy_key(
     let key = inspect_key(Path::new(private_key_path))?;
     let public_key = derive_public_key(Path::new(&key.private_key_path))?;
     let known_hosts = ssh_forward_core::known_hosts_path(&path);
-    if config.settings.host_key_policy.should_prefetch() {
-        prefetch_host_key(&host, &known_hosts)?;
-    }
-    let password = password_for(&host)?;
-    let args = connection_arguments(&config, &host, Some(&known_hosts), password.is_some(), None)?;
-    let output = run_ssh(
-        args,
-        Some(DEPLOY_SCRIPT),
-        Some(public_key.as_bytes()),
-        password.as_deref(),
-    )?;
+    let command = prepare_connection(&config, &host, Some(&known_hosts), None)?;
+    let output = run_ssh(command, DEPLOY_SCRIPT, Some(public_key.as_bytes()))?;
     let output = require_success(output, "部署公钥失败")?;
     let disposition = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if !matches!(disposition.as_str(), "inserted" | "already_present") {
@@ -138,14 +128,13 @@ fn verify_key_for_host(
     let private_snapshot = PrivateKeySnapshot::capture(private_key_path)?;
     let key = inspect_key(Path::new(private_key_path))?;
     let known_hosts = ssh_forward_core::known_hosts_path(path);
-    let args = connection_arguments(
+    let command = prepare_connection(
         config,
         host,
         Some(&known_hosts),
-        false,
         Some(Path::new(&key.private_key_path)),
     )?;
-    require_success(run_ssh(args, Some("true"), None, None)?, "私钥登录验证失败")?;
+    require_success(run_ssh(command, "true", None)?, "私钥登录验证失败")?;
     private_snapshot.check()?;
     Ok(key)
 }
@@ -317,18 +306,6 @@ fn current_host(
     Ok((path, config, host))
 }
 
-fn password_for(host: &Host) -> Result<Option<String>, String> {
-    match host.auth.kind {
-        AuthType::Password => Ok(Some(unprotect_password(
-            host.auth
-                .encrypted_password
-                .as_deref()
-                .ok_or("服务器没有可用密码")?,
-        )?)),
-        _ => Ok(None),
-    }
-}
-
 fn same_connection(left: &Host, right: &Host) -> bool {
     left.id == right.id
         && left.hostname == right.hostname
@@ -404,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn password_jump_host_is_rejected() {
+    fn jump_host_without_a_saved_credential_is_rejected() {
         let mut config = Config::default();
         let mut jump = sample_host("jump");
         jump.auth.kind = AuthType::Password;
@@ -412,10 +389,8 @@ mod tests {
         target.jump_host_id = Some(jump.id.clone());
         config.hosts = vec![jump, target.clone()];
         assert!(
-            crate::key_provisioning_process::connection_arguments(
-                &config, &target, None, false, None
-            )
-            .is_err()
+            crate::key_provisioning_process::prepare_connection(&config, &target, None, None)
+                .is_err()
         );
     }
 

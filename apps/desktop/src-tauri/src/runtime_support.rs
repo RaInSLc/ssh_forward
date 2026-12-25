@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
-    net::{TcpStream, ToSocketAddrs},
+    io,
+    net::{TcpListener, ToSocketAddrs},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -39,6 +40,8 @@ pub(crate) struct AppState {
         Arc<Mutex<VecDeque<(String, crate::orchestration::StartSource, u64)>>>,
     pub(crate) config_generation: Arc<AtomicU64>,
     pub(crate) auto_start_epoch: Arc<AtomicU64>,
+    /// 每次“停止全部”递增，阻止已经开始但尚未提交的启动跨越停止操作。
+    pub(crate) stop_epoch: Arc<AtomicU64>,
     pub(crate) supervisor_health: Arc<Mutex<SupervisorHealth>>,
 }
 
@@ -66,6 +69,7 @@ pub(crate) trait ForwardControl {
     fn running(&mut self) -> Result<bool, String>;
     fn stop_forward(&mut self) -> Result<(), String>;
     fn exit_stderr_tail(&mut self) -> Vec<String>;
+    fn remote_forward_confirmed(&self) -> bool;
     fn channel_warning(&self) -> Option<String> {
         None
     }
@@ -81,6 +85,9 @@ impl ForwardControl for OpenSshForward {
     fn exit_stderr_tail(&mut self) -> Vec<String> {
         self.exit_stderr_tail()
     }
+    fn remote_forward_confirmed(&self) -> bool {
+        OpenSshForward::remote_forward_confirmed(self)
+    }
     fn channel_warning(&self) -> Option<String> {
         self.recent_channel_warning()
     }
@@ -88,7 +95,6 @@ impl ForwardControl for OpenSshForward {
 
 const READY_POLL: Duration = Duration::from_millis(40);
 const READY_TIMEOUT_MAX: Duration = Duration::from_secs(30);
-const REMOTE_READY_WINDOW: Duration = Duration::from_millis(1500);
 
 pub(crate) fn describe_exit(config: &Config, tunnel_id: &str, stderr: &[String]) -> String {
     if !stderr.is_empty() {
@@ -132,12 +138,7 @@ pub(crate) fn wait_until_ready<F: ForwardControl>(
 ) -> Result<(), String> {
     let timeout = Duration::from_secs(u64::from(connect_timeout_seconds).saturating_add(2))
         .min(READY_TIMEOUT_MAX);
-    let deadline = Instant::now()
-        + if tunnel.kind == TunnelType::Remote {
-            timeout.min(REMOTE_READY_WINDOW)
-        } else {
-            timeout
-        };
+    let deadline = Instant::now() + timeout;
     loop {
         if ticket.cancelled() {
             return Err("Tunnel 启动已取消".into());
@@ -146,17 +147,16 @@ pub(crate) fn wait_until_ready<F: ForwardControl>(
             return Err(describe_ready_exit(&forward.exit_stderr_tail()));
         }
         match tunnel.kind {
-            // 反向转发的监听端在远端，本机探测不到；而 OpenSSH 恒定携带
-            // ExitOnForwardFailure=yes，远端绑定失败时进程必然退出（见 ssh.c 的
-            // ssh_confirm_remote_forward）。因此「进程仍存活」本身就是绑定已成功的
-            // 充分证据，等宽限窗口结束即可给出确定结论。
             TunnelType::Remote => {
-                if Instant::now() >= deadline {
+                if forward.remote_forward_confirmed() {
                     return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    return Err("OpenSSH 未在就绪窗口内收到远端端口绑定确认".into());
                 }
             }
             _ => {
-                if can_connect(&tunnel.local.host, tunnel.local.port) {
+                if is_port_bound(&tunnel.local.host, tunnel.local.port) {
                     return Ok(());
                 }
                 if Instant::now() >= deadline {
@@ -171,13 +171,20 @@ pub(crate) fn wait_until_ready<F: ForwardControl>(
     }
 }
 
-fn can_connect(host: &str, port: u16) -> bool {
-    (host, port)
-        .to_socket_addrs()
-        .ok()
-        .into_iter()
-        .flatten()
-        .any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(40)).is_ok())
+/// 通过“再次 bind 同一地址是否返回 `AddrInUse`”判断监听是否已建立。
+///
+/// 相比直接 TCP connect，本方法不会向远端目标发起一次真实转发，
+/// 避免启动/重连探活对数据库、SMTP 等对连接敏感的服务产生副作用。
+fn is_port_bound(host: &str, port: u16) -> bool {
+    let Ok(addresses) = (host, port).to_socket_addrs() else {
+        return false;
+    };
+    addresses.into_iter().any(|address| {
+        matches!(
+            TcpListener::bind(address),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse
+        )
+    })
 }
 
 fn describe_ready_exit(stderr: &[String]) -> String {
@@ -256,6 +263,30 @@ pub(crate) fn running_status(
     }
 }
 
+/// 停止全部转发，但保留监督线程与应用生命周期。
+///
+/// 供托盘“停止全部转发”和窗口销毁使用；`cleanup_forwards` 在应用真正退出时调用它。
+pub(crate) fn stop_all_forwards(state: &AppState) {
+    state.stop_epoch.fetch_add(1, Ordering::AcqRel);
+    crate::supervisor::clear_pending(state);
+    let ids = match state.runtime.lock() {
+        Ok(runtime) => runtime.all_ids(),
+        Err(poisoned) => poisoned.into_inner().all_ids(),
+    };
+    for id in ids {
+        let forward = match state.runtime.lock() {
+            Ok(mut runtime) => runtime.cancel(&id),
+            Err(poisoned) => poisoned.into_inner().cancel(&id),
+        };
+        let error = forward
+            .map(|mut forward| forward.stop_forward().err())
+            .unwrap_or(None);
+        if let Ok(mut runtime) = state.runtime.lock() {
+            runtime.finish_stop(&id, error);
+        }
+    }
+}
+
 pub(crate) fn cleanup_forwards(state: &AppState) {
     state.shutdown.store(true, Ordering::Release);
     if let Ok(mut runtime) = state.runtime.lock() {
@@ -274,6 +305,8 @@ pub(crate) fn cleanup_forwards(state: &AppState) {
     for worker in workers {
         let _ = worker.join();
     }
+    stop_all_forwards(state);
+    // 兜底：停止期间仍可能有 forward 在提交边缘，统一再取一次。
     let forwards = state
         .runtime
         .lock()
@@ -281,5 +314,17 @@ pub(crate) fn cleanup_forwards(state: &AppState) {
         .unwrap_or_default();
     for mut forward in forwards {
         let _ = forward.stop_forward();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_port_bound;
+
+    #[test]
+    fn detects_a_bound_listening_port_without_connecting() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(is_port_bound("127.0.0.1", port));
     }
 }

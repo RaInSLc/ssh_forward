@@ -1,3 +1,5 @@
+use ssh_forward_config::{Tunnel, TunnelType};
+
 use std::{
     collections::VecDeque,
     fs::{File, OpenOptions},
@@ -130,6 +132,8 @@ impl LogSink {
 
 #[derive(Default)]
 pub(crate) struct Diagnostics {
+    expected_remote_confirmation: Option<String>,
+    remote_forward_confirmed: bool,
     tail: VecDeque<String>,
     log: Option<LogSink>,
 }
@@ -137,12 +141,43 @@ pub(crate) struct Diagnostics {
 impl Diagnostics {
     pub(crate) fn new(log_path: Option<&Path>) -> Self {
         Self {
+            expected_remote_confirmation: None,
+            remote_forward_confirmed: false,
             tail: VecDeque::new(),
             log: log_path.and_then(LogSink::open),
         }
     }
 
+    pub(crate) fn expect_remote_forward(&mut self, tunnel: &Tunnel) {
+        if tunnel.kind == TunnelType::Remote
+            && let Some(remote) = &tunnel.remote
+        {
+            let remote_host = remote
+                .host
+                .trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']');
+            let local_host = tunnel
+                .local
+                .host
+                .trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']');
+            self.expected_remote_confirmation = Some(format!(
+                "debug1: remote forward success for: listen {}:{}, connect {}:{}",
+                remote_host, remote.port, local_host, tunnel.local.port
+            ));
+        }
+    }
+
+    pub(crate) fn remote_forward_confirmed(&self) -> bool {
+        self.remote_forward_confirmed
+    }
+
     pub(crate) fn record(&mut self, line: &str) {
+        if self.expected_remote_confirmation.as_deref() == Some(line.trim_end()) {
+            self.remote_forward_confirmed = true;
+        }
         if self.tail.len() == STDERR_TAIL_LIMIT {
             self.tail.pop_front();
         }
@@ -154,6 +189,19 @@ impl Diagnostics {
 
     pub(crate) fn tail(&self) -> Vec<String> {
         self.tail.iter().cloned().collect()
+    }
+
+    /// 在最近 6 行中查找包含任一关键词的行，避免为一次诊断克隆完整 tail。
+    pub(crate) fn last_matching(&self, keywords: &[&str]) -> Option<String> {
+        self.tail
+            .iter()
+            .rev()
+            .take(6)
+            .find(|line| {
+                let lower = line.to_ascii_lowercase();
+                keywords.iter().any(|keyword| lower.contains(keyword))
+            })
+            .cloned()
     }
 }
 

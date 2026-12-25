@@ -73,7 +73,7 @@ pub fn sanitize_file_stem(name: &str) -> String {
 
 /// 一条隧道的运行期路径集合。
 ///
-/// 由配置文件路径与隧道 `id` 推导，覆盖 [`StartOptions`] 中除密码外的全部字段。
+/// 由配置文件路径与隧道 `id` 推导运行所需的文件路径。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimePaths {
     known_hosts: PathBuf,
@@ -103,11 +103,8 @@ impl RuntimePaths {
 
     /// 组装 [`StartOptions`]。
     ///
-    /// 壳层应**一律**经由本方法构造选项——它是保证 `known_hosts` 与日志路径
-    /// 不被遗漏的入口。`password` 由壳层自行提供（只有掌握平台解密能力的壳层才有）。
-    pub fn options<'a>(&'a self, password: Option<&'a str>) -> StartOptions<'a> {
+    pub fn options(&self) -> StartOptions<'_> {
         StartOptions {
-            password,
             known_hosts: Some(&self.known_hosts),
             log_path: Some(&self.log_path),
         }
@@ -187,9 +184,8 @@ mod tests {
     fn options_always_carry_known_hosts_and_a_log_path() {
         let paths = RuntimePaths::for_tunnel(Path::new("E:/app-data/config.json"), "abc");
 
-        let options = paths.options(Some("secret"));
+        let options = paths.options();
 
-        assert_eq!(options.password, Some("secret"));
         assert_eq!(
             options.known_hosts,
             Some(Path::new("E:/app-data/known_hosts"))
@@ -204,9 +200,8 @@ mod tests {
     fn options_without_a_password_still_carry_the_paths() {
         let paths = RuntimePaths::for_tunnel(Path::new("E:/app-data/config.json"), "abc");
 
-        let options = paths.options(None);
+        let options = paths.options();
 
-        assert!(options.password.is_none());
         assert!(options.known_hosts.is_some());
         assert!(options.log_path.is_some());
     }

@@ -189,7 +189,7 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
 }
 
 fn validate_custom_options(options: &[String], owner: &str) -> Result<(), ConfigError> {
-    const MANAGED: [&str; 11] = [
+    const MANAGED: [&str; 16] = [
         "localforward",
         "dynamicforward",
         "remoteforward",
@@ -201,8 +201,18 @@ fn validate_custom_options(options: &[String], owner: &str) -> Result<(), Config
         "localcommand",
         "permitlocalcommand",
         "remotecommand",
+        "knownhostscommand",
+        "pkcs11provider",
+        "securitykeyprovider",
+        "match",
+        "include",
     ];
     for option in options {
+        if option.chars().any(char::is_control) {
+            return Err(ConfigError::Validation(format!(
+                "'{owner}' custom option contains control characters"
+            )));
+        }
         let name = option
             .trim()
             .split(|ch: char| ch == '=' || ch.is_whitespace())
@@ -335,154 +345,5 @@ fn require_port(port: u16, field: &str) -> Result<(), ConfigError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Auth, Endpoint, Host, Settings, Tunnel};
-
-    fn host(id: &str, name: &str) -> Host {
-        Host {
-            id: id.into(),
-            name: name.into(),
-            hostname: "example.test".into(),
-            port: 22,
-            username: "alice".into(),
-            auth: Auth::default(),
-            jump_host_id: None,
-            proxy_command: None,
-            identities_only: None,
-            certificate_file: None,
-            compression: None,
-            custom_options: Vec::new(),
-            enabled: true,
-        }
-    }
-
-    fn config(hosts: Vec<Host>, tunnels: Vec<Tunnel>) -> Config {
-        Config {
-            version: CONFIG_VERSION,
-            settings: Settings::default(),
-            hosts,
-            tunnels,
-        }
-    }
-
-    #[test]
-    fn rejects_duplicate_names_and_non_uuid_ids() {
-        let first = host("11111111-1111-1111-1111-111111111111", "same");
-        let second = host("22222222-2222-2222-2222-222222222222", "same");
-        assert!(validate(&config(vec![first.clone(), second], vec![])).is_err());
-        assert!(
-            validate(&config(
-                vec![Host {
-                    id: "invalid".into(),
-                    ..first
-                }],
-                vec![]
-            ))
-            .is_err()
-        );
-        let target = host("33333333-3333-3333-3333-333333333333", "target");
-        let tunnel = Tunnel {
-            id: "44444444-4444-4444-4444-444444444444".into(),
-            name: "same".into(),
-            host_id: target.id.clone(),
-            kind: TunnelType::Dynamic,
-            local: Endpoint::localhost(1080),
-            remote: None,
-            gateway_ports: false,
-            custom_options: Vec::new(),
-            auto_start: false,
-            auto_reconnect: true,
-            auto_open_browser: false,
-            browser_path: None,
-            enabled: true,
-        };
-        let duplicate = Tunnel {
-            id: "55555555-5555-5555-5555-555555555555".into(),
-            ..tunnel.clone()
-        };
-        assert!(validate(&config(vec![target], vec![tunnel, duplicate])).is_err());
-    }
-
-    #[test]
-    fn remote_targets_may_use_lan_addresses_but_dynamic_remote_is_rejected() {
-        let host = host("11111111-1111-1111-1111-111111111111", "target");
-        let mut tunnel = Tunnel {
-            id: "22222222-2222-2222-2222-222222222222".into(),
-            name: "remote".into(),
-            host_id: host.id.clone(),
-            kind: TunnelType::Remote,
-            local: Endpoint {
-                host: "192.168.1.20".into(),
-                port: 80,
-            },
-            remote: Some(Endpoint::localhost(8080)),
-            gateway_ports: false,
-            custom_options: Vec::new(),
-            auto_start: false,
-            auto_reconnect: true,
-            auto_open_browser: false,
-            browser_path: None,
-            enabled: true,
-        };
-        validate(&config(vec![host.clone()], vec![tunnel.clone()])).unwrap();
-        tunnel.kind = TunnelType::Dynamic;
-        assert!(validate(&config(vec![host], vec![tunnel])).is_err());
-    }
-
-    #[test]
-    fn rejects_jump_cycles_disabled_jumps_and_proxy_conflicts() {
-        let mut first = host("11111111-1111-1111-1111-111111111111", "first");
-        let mut second = host("22222222-2222-2222-2222-222222222222", "second");
-        first.jump_host_id = Some(second.id.clone());
-        second.jump_host_id = Some(first.id.clone());
-        assert!(validate(&config(vec![first.clone(), second.clone()], vec![])).is_err());
-        second.jump_host_id = None;
-        second.enabled = false;
-        assert!(validate(&config(vec![first.clone(), second.clone()], vec![])).is_err());
-        second.enabled = true;
-        first.proxy_command = Some("ssh proxy".into());
-        assert!(validate(&config(vec![first, second], vec![])).is_err());
-    }
-
-    #[test]
-    fn rejects_multi_level_jumps_and_managed_custom_options() {
-        let mut first = host("11111111-1111-1111-1111-111111111111", "first");
-        let mut second = host("22222222-2222-2222-2222-222222222222", "second");
-        let third = host("33333333-3333-3333-3333-333333333333", "third");
-        first.jump_host_id = Some(second.id.clone());
-        second.jump_host_id = Some(third.id.clone());
-        assert!(validate(&config(vec![first, second, third], vec![])).is_err());
-        let mut owner = host("44444444-4444-4444-4444-444444444444", "owner");
-        owner.custom_options = vec!["LocalForward=127.0.0.1:1 example:1".into()];
-        assert!(validate(&config(vec![owner.clone()], vec![])).is_err());
-        owner.custom_options = vec!["ProxyCommand\tcalc.exe".into()];
-        assert!(validate(&config(vec![owner.clone()], vec![])).is_err());
-        owner.custom_options = vec!["LocalCommand=whoami".into()];
-        assert!(validate(&config(vec![owner], vec![])).is_err());
-    }
-
-    #[test]
-    fn detects_equivalent_listen_addresses_conservatively() {
-        assert!(listen_addresses_conflict("localhost", "127.0.0.1"));
-        assert!(listen_addresses_conflict("LOCALHOST", "::1"));
-        assert!(listen_addresses_conflict("[::1]", "::1"));
-        assert!(listen_addresses_conflict("::", "[::1]"));
-        assert!(listen_addresses_conflict("0.0.0.0", "127.0.0.1"));
-        assert!(!listen_addresses_conflict("0.0.0.0", "::1"));
-        assert!(!listen_addresses_conflict("::", "127.0.0.1"));
-        assert!(!listen_addresses_conflict("127.0.0.1", "192.168.1.20"));
-    }
-
-    #[test]
-    fn rejects_option_like_or_whitespace_host_tokens() {
-        let mut bad_host = host("11111111-1111-1111-1111-111111111111", "bad");
-        bad_host.hostname = "-oProxyCommand=calc".into();
-        assert!(validate(&config(vec![bad_host.clone()], vec![])).is_err());
-        bad_host.hostname = "example.test".into();
-        bad_host.username = "-alice".into();
-        assert!(validate(&config(vec![bad_host.clone()], vec![])).is_err());
-        bad_host.username = "alice bob".into();
-        assert!(validate(&config(vec![bad_host], vec![])).is_err());
-    }
-}
+#[path = "validation_tests.rs"]
+mod tests;

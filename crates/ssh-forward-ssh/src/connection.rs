@@ -1,0 +1,218 @@
+use std::{io, path::Path, process::Command};
+
+use ssh_forward_config::{AuthType, Host, Settings};
+
+use crate::{SshError, askpass, jump};
+
+pub struct ConnectionSpec<'a> {
+    pub settings: &'a Settings,
+    pub host: &'a Host,
+    pub jump_host: Option<&'a Host>,
+    pub known_hosts: Option<&'a Path>,
+}
+
+impl ConnectionSpec<'_> {
+    pub fn prepare(
+        &self,
+        mut arguments: Vec<String>,
+        identity_override: Option<&Path>,
+        custom_options: &[String],
+    ) -> Result<Command, SshError> {
+        let credential = if identity_override.is_none() {
+            password_credential(self.host)?
+        } else {
+            None
+        };
+        if let Some(parent) = self.known_hosts.and_then(Path::parent)
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(SshError::Start)?;
+        }
+
+        let mut command = Command::new("ssh");
+        jump::clear_environment(&mut command);
+        if credential.is_some() || self.jump_host.is_some() || identity_override.is_some() {
+            askpass::configure(&mut command, credential)?;
+        }
+
+        if let Some(host) = self.jump_host {
+            arguments.extend(["-F".into(), "none".into()]);
+            let proxy = jump::configure(&mut command, self, host, password_credential(host)?)?;
+            option(&mut arguments, &proxy);
+        }
+        arguments.extend(connection_arguments(
+            self.settings,
+            self.host,
+            self.known_hosts,
+            identity_override,
+            self.jump_host.is_some(),
+            custom_options,
+        ));
+        command.args(arguments);
+        Ok(command)
+    }
+}
+
+fn password_credential(host: &Host) -> Result<Option<&str>, SshError> {
+    if host.auth.kind != AuthType::Password {
+        return Ok(None);
+    }
+    if !cfg!(windows) {
+        return Err(SshError::Start(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "password authentication is only supported on Windows",
+        )));
+    }
+    host.auth
+        .encrypted_password
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(Some)
+        .ok_or_else(|| {
+            SshError::Start(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "host '{}' has no Windows password credential; re-enter its password",
+                    host.name
+                ),
+            ))
+        })
+}
+
+pub(crate) fn bracket_ipv6(host: &str) -> String {
+    let host = host.trim();
+    if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    }
+}
+
+pub(crate) fn endpoint(host: &str, port: u16) -> String {
+    format!("{}:{port}", bracket_ipv6(host))
+}
+
+pub(crate) fn option(arguments: &mut Vec<String>, value: &str) {
+    arguments.extend(["-o".into(), value.into()]);
+}
+
+pub(crate) fn connection_arguments(
+    settings: &Settings,
+    host: &Host,
+    known_hosts: Option<&Path>,
+    identity_override: Option<&Path>,
+    isolated: bool,
+    custom_options: &[String],
+) -> Vec<String> {
+    let mut arguments = Vec::new();
+    for value in [
+        format!("ConnectTimeout={}", settings.connect_timeout_seconds),
+        format!(
+            "StrictHostKeyChecking={}",
+            settings.host_key_policy.openssh_value()
+        ),
+        format!(
+            "ServerAliveInterval={}",
+            settings.server_alive_interval_seconds
+        ),
+        format!("ServerAliveCountMax={}", settings.server_alive_count_max),
+        format!(
+            "TCPKeepAlive={}",
+            if settings.tcp_keep_alive { "yes" } else { "no" }
+        ),
+    ] {
+        option(&mut arguments, &value);
+    }
+    if let Some(path) = known_hosts {
+        option(&mut arguments, &file_option("UserKnownHostsFile", path));
+        option(&mut arguments, "GlobalKnownHostsFile=none");
+    }
+    if isolated {
+        option(&mut arguments, "CanonicalizeHostname=no");
+        option(&mut arguments, "ControlMaster=no");
+        option(&mut arguments, "ControlPath=none");
+        option(&mut arguments, "ForkAfterAuthentication=no");
+    }
+
+    if host.auth.kind == AuthType::Password && identity_override.is_none() {
+        for value in [
+            "PreferredAuthentications=keyboard-interactive,password",
+            "PubkeyAuthentication=no",
+            "NumberOfPasswordPrompts=1",
+        ] {
+            option(&mut arguments, value);
+        }
+    } else if isolated || identity_override.is_some() {
+        option(&mut arguments, "BatchMode=yes");
+        if identity_override.is_some() {
+            option(&mut arguments, "PreferredAuthentications=publickey");
+        }
+    }
+    let key = identity_override.or_else(|| {
+        (host.auth.kind == AuthType::PrivateKey)
+            .then(|| host.auth.private_key.as_deref().map(Path::new))
+            .flatten()
+    });
+    if isolated && host.auth.kind == AuthType::SshAgent && identity_override.is_none() {
+        option(&mut arguments, "IdentityFile=none");
+        option(&mut arguments, "IdentitiesOnly=no");
+    } else if identity_override.is_some() || host.identities_only.unwrap_or(key.is_some()) {
+        option(&mut arguments, "IdentitiesOnly=yes");
+    }
+    if let Some(key) = key {
+        if isolated {
+            option(&mut arguments, "IdentityFile=none");
+        }
+        arguments.extend(["-i".into(), key.to_string_lossy().into_owned()]);
+    }
+    if let Some(cert) = &host.certificate_file
+        && !cert.trim().is_empty()
+    {
+        option(
+            &mut arguments,
+            &file_option("CertificateFile", Path::new(cert)),
+        );
+    }
+    if host.compression.unwrap_or(settings.compression) {
+        arguments.push("-C".into());
+    }
+    if let Some(proxy) = &host.proxy_command
+        && !proxy.trim().is_empty()
+    {
+        option(&mut arguments, &format!("ProxyCommand={proxy}"));
+    }
+    for value in host
+        .custom_options
+        .iter()
+        .chain(custom_options)
+        .map(|value| value.trim())
+    {
+        if !value.is_empty() {
+            option(&mut arguments, value);
+        }
+    }
+    arguments.extend([
+        "-p".into(),
+        host.port.to_string(),
+        "--".into(),
+        format!("{}@{}", host.username, bracket_ipv6(&host.hostname)),
+    ]);
+    arguments
+}
+
+fn file_option(name: &str, path: &Path) -> String {
+    let path = path.to_string_lossy().replace('%', "%%");
+    #[cfg(windows)]
+    let path = windows_path(&path);
+    format!("{name}=\"{}\"", path.replace('"', "\\\""))
+}
+
+#[cfg(windows)]
+fn windows_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    if let Some(host_path) = path.strip_prefix("//?/UNC/") {
+        format!("//{host_path}")
+    } else {
+        path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+    }
+}

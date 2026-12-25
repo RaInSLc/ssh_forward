@@ -392,7 +392,7 @@ export default function App() {
   };
 
   const conflict = tunnelForm.kind === "remote" ? undefined : tunnels.find((item) =>
-    item.type !== "remote" && item.name !== tunnelEditing
+    item.enabled && item.type !== "remote" && item.name !== tunnelEditing
     && listenAddressesConflict(item.local.host, tunnelForm.localHost)
     && item.local.port === Number(tunnelForm.localPort));
   const toggleSelected = (id: string) => batch.setSelectedIds(batch.selectedIds.includes(id)

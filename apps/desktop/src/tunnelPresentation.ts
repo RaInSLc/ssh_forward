@@ -76,7 +76,7 @@ export function presentTunnel(
     ...base, modeShort: "Local", modeLong: "Local 本地转发",
     sourceLabel: "本地监听", sourceAddress: endpointAddress(tunnel.local.host, tunnel.local.port),
     targetLabel: "远端目标", targetAddress: endpointAddress(remote.host, remote.port),
-    copyAddress: `http://${endpointAddress(tunnel.local.host, tunnel.local.port)}`,
+    copyAddress: endpointAddress(tunnel.local.host, tunnel.local.port),
     copyLabel: "复制地址",
   };
 }

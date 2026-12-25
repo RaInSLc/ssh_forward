@@ -428,6 +428,7 @@ mod tests {
             )),
             config_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
             auto_start_epoch: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            stop_epoch: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             supervisor_health: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::runtime::SupervisorHealth {
                     state: "running".into(),

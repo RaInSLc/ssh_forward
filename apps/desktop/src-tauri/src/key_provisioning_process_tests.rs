@@ -2,7 +2,7 @@ use super::*;
 use ssh_forward_config::{Auth, Config, Host};
 
 #[test]
-fn connection_arguments_bracket_ipv6_login_and_jump_targets() {
+fn prepare_connection_builds_a_proxy_and_brackets_ipv6_login() {
     let mut config = Config::default();
     let jump = Host {
         id: "jump".into(),
@@ -36,13 +36,14 @@ fn connection_arguments_bracket_ipv6_login_and_jump_targets() {
     };
     config.hosts = vec![jump, host.clone()];
 
-    let args = connection_arguments(&config, &host, None, false, None).unwrap();
+    let command = prepare_connection(&config, &host, None, None).unwrap();
+    let args: Vec<_> = command
+        .get_args()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
 
-    assert!(
-        args.windows(2)
-            .any(|pair| pair == ["-J", "jump-user@[2001:db8::1]:2200"])
-    );
-    assert_eq!(args.last().map(String::as_str), Some("user@[2001:db8::2]"));
+    assert!(args.iter().any(|arg| arg.starts_with("ProxyCommand=")));
+    assert_eq!(args.last().copied(), Some("user@[2001:db8::2]"));
 }
 
 fn child(mode: &str) -> Command {

@@ -12,6 +12,7 @@ mod platform;
 mod retry;
 mod runtime;
 mod runtime_support;
+mod snapshot;
 mod supervisor;
 mod tray;
 
@@ -23,10 +24,11 @@ use std::{
     },
 };
 
-use runtime::{AppState, SupervisorHealth, cleanup_forwards};
+use runtime::{AppState, SupervisorHealth, cleanup_forwards, stop_all_forwards};
 use tauri::Manager;
 
 fn main() {
+    ssh_forward_ssh::dispatch_ssh_helper();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(
             |app, _arguments, _cwd| {
@@ -47,6 +49,7 @@ fn main() {
                 pending_starts: Arc::new(Mutex::new(VecDeque::new())),
                 config_generation: Arc::new(AtomicU64::new(1)),
                 auto_start_epoch: Arc::new(AtomicU64::new(1)),
+                stop_epoch: Arc::new(AtomicU64::new(0)),
                 supervisor_health: Arc::new(Mutex::new(SupervisorHealth {
                     state: "stopped".into(),
                     message: None,
@@ -75,7 +78,8 @@ fn main() {
             }
             tauri::WindowEvent::Destroyed => {
                 if let Some(state) = window.try_state::<AppState>() {
-                    cleanup_forwards(&state);
+                    // 窗口重建/WebView 崩溃时只停止转发，不能永久关闭监督线程。
+                    stop_all_forwards(&state);
                 }
             }
             _ => {}

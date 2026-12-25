@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.36] - 2026-12-25
+
+### Fixed
+
+- 跳板转发由独立 OpenSSH 进程认证 A 与 B，各自使用配置的 Agent、私钥或 Windows 加密密码，沿真实路径核验各自的主机指纹。
+- 隧道启动、连接测试与密钥向导复用同一套连接准备逻辑。
+- 脱敏导出清理私钥与证书路径、密码、服务访问路径、代理命令及自定义 SSH 参数。
+- 远程反向转发收到目标绑定确认后才显示运行中。
+
+## [0.1.35] - 2026-12-12
+
+### Fixed
+- **停止全部转发原子化**：新增 `stop_epoch`，托盘/窗口“停止全部”会阻止已开始但尚未提交的启动在停止后继续上线；托盘停止改在后台线程执行，避免冻结菜单与 UI。
+- **窗口销毁不再永久关闭监督线程**：`WindowEvent::Destroyed` 只停止转发，保留自动重连/监督能力；只有真正退出才关闭全局状态。
+- **主线程阻塞收尾**：`get_snapshot`、`get_tunnel_diagnostics`、`restart_app` 改为 `spawn_blocking` 异步命令；轮询与诊断读取不再占用 Tauri 主线程。
+- **编辑服务器一致性**：服务器存在运行中/启动中/重连中的关联 Tunnel 时拒绝编辑，避免实际进程与界面配置不一致。
+- **就绪探测副作用**：本地/动态转发的就绪判定改为“再次 bind 是否 `AddrInUse`”，不再向远端目标发起一次真实连接试探。
+- **自定义选项加固**：拒绝控制字符，并新增拦截 `KnownHostsCommand` / `PKCS11Provider` / `SecurityKeyProvider` / `Match` / `Include`。
+- **stderr 边界与开销**：恰好等于上限的行不再被误标截断；通道告警只扫描最近 6 行，避免每次探测克隆完整 200 行。
+- **端口冲突判重**：已禁用隧道不再占用本地端口冲突名额；前端提示同步忽略禁用条目。
+- **复制与提示语义**：本地转发复制地址改为 `host:port`（非 HTTP 服务不再得到错误 URL）；GatewayPorts 搭配回环地址时给出局域网不可达提示；脱敏导出文案说明密码主机会转为 SSH Agent 占位。
+
+### Changed
+- 清理 Windows 全局 Job 与 `assign_to_job` 死代码，仅保留每隧道独立 `ScopedProcessJob`。
+
 ## [0.1.34] - 2026-12-12
 
 ### Fixed

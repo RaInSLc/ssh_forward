@@ -85,12 +85,12 @@ export function HostFormModal({ editing, form, setForm, hosts, advancedMode,
           <span>{showAdvanced ? "▼" : "▶"} 高级设置（跳板机、证书、网络优化与自定义参数）</span>
         </button>
         {showAdvanced && <div className="accordion-content">
-          <label>跳板机 / 堡垒机 (ProxyJump)<select value={form.jumpHostId}
+          <label>跳板机 / 堡垒机<select value={form.jumpHostId}
             onChange={(event) => patch({ jumpHostId: event.target.value })}>
             <option value="">无（直连此服务器）</option>
-            {hosts.filter((host) => !editing || host.name !== editing).map((host) => <option key={host.id} value={host.id}>
+            {hosts.filter((host) => host.enabled && !host.jump_host_id && host.name !== editing).map((host) => <option key={host.id} value={host.id}>
               {host.name} ({host.username}@{host.hostname}:{host.port})</option>)}
-          </select></label><small className="field-hint">自动追加 <code>-J jump_host</code> 通过堡垒机建立多跳安全隧道</small>
+          </select></label><small className="field-hint">本机先连接跳板机，再经跳板机登录此服务器。两台服务器分别使用各自的认证和主机指纹。</small>
           <Field label="前置代理命令 (ProxyCommand，可选)" required={false} value={form.proxyCommand}
             set={(proxyCommand) => patch({ proxyCommand })} />
           <Field label="SSH 证书文件路径 (CertificateFile，可选)" required={false} value={form.certificateFile}

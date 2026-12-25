@@ -1,7 +1,7 @@
 {
   "name": "ssh-forward-desktop",
   "private": true,
-  "version": "0.1.34",
+  "version": "0.1.36",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": {

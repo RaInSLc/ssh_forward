@@ -2,25 +2,21 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::Mutex,
 };
-
-static KNOWN_HOSTS_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(windows)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use ssh_forward_config::{Host, Tunnel, TunnelType};
+use ssh_forward_config::{Tunnel, TunnelType};
 #[cfg(windows)]
-use std::os::windows::{ffi::OsStrExt, process::CommandExt};
+use std::os::windows::ffi::OsStrExt;
+#[cfg(target_os = "macos")]
+use std::process::Command;
 use tauri::{AppHandle, Manager};
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::LocalFree,
-    Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-    },
+    Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData},
     Storage::FileSystem::ReplaceFileW,
     UI::Shell::ShellExecuteW,
     UI::WindowsAndMessaging::SW_SHOWNORMAL,
@@ -177,70 +173,12 @@ pub(crate) fn platform_name() -> &'static str {
     }
 }
 
-pub(crate) fn prefetch_host_key(host: &Host, known_hosts: &Path) -> Result<(), String> {
-    let _guard = KNOWN_HOSTS_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let hostname = normalized_hostname(&host.hostname);
-    let lookup_name = host_key_lookup_name(&hostname, host.port);
-    let mut lookup = Command::new("ssh-keygen");
-    lookup
-        .args(["-F", &lookup_name, "-f"])
-        .arg(known_hosts)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    lookup.creation_flags(0x0800_0000);
-    if lookup.status().is_ok_and(|status| status.success()) {
-        return Ok(());
-    }
-
-    let mut scan = Command::new("ssh-keyscan");
-    scan.args(["-T", "5", "-p", &host.port.to_string(), "--", &hostname])
-        .stdin(Stdio::null());
-    #[cfg(windows)]
-    scan.creation_flags(0x0800_0000);
-    let output = match scan.output() {
-        Ok(output) if output.status.success() && !output.stdout.is_empty() => output,
-        _ => return Ok(()),
-    };
-    let Some(parent) = known_hosts.parent() else {
-        return Ok(());
-    };
-    std::fs::create_dir_all(parent)
-        .map_err(|error| format!("无法创建 known_hosts 目录：{error}"))?;
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(known_hosts)
-        .map_err(|error| format!("无法写入 {}：{error}", known_hosts.display()))?;
-    file.write_all(&output.stdout)
-        .map_err(|error| format!("无法写入 {}：{error}", known_hosts.display()))?;
-    if !output.stdout.ends_with(b"\n") {
-        let _ = file.write_all(b"\n");
-    }
-    Ok(())
-}
-
-fn normalized_hostname(hostname: &str) -> String {
-    let hostname = hostname.trim();
-    hostname
-        .strip_prefix('[')
+fn normalized_hostname(host: &str) -> String {
+    let host = host.trim();
+    host.strip_prefix('[')
         .and_then(|value| value.strip_suffix(']'))
-        .unwrap_or(hostname)
+        .unwrap_or(host)
         .to_owned()
-}
-
-fn host_key_lookup_name(hostname: &str, port: u16) -> String {
-    let hostname = normalized_hostname(hostname);
-    if port == 22 {
-        hostname
-    } else if hostname.contains(':') {
-        format!("[{hostname}]:{port}")
-    } else {
-        format!("{hostname}:{port}")
-    }
 }
 
 fn local_browser_url(tunnel: &Tunnel) -> Result<String, String> {
@@ -347,44 +285,9 @@ pub(crate) fn protect_password(_password: &str) -> Result<String, String> {
     Err("当前版本仅支持 Windows 的密码认证；请使用 SSH Agent 或私钥".into())
 }
 
-#[cfg(windows)]
-pub(crate) fn unprotect_password(value: &str) -> Result<String, String> {
-    let mut encrypted = STANDARD.decode(value).map_err(|_| "密码密文格式无效")?;
-    let input_blob = CRYPT_INTEGER_BLOB {
-        cbData: encrypted.len().try_into().map_err(|_| "密码密文长度无效")?,
-        pbData: encrypted.as_mut_ptr(),
-    };
-    let mut output = CRYPT_INTEGER_BLOB::default();
-    let success = unsafe {
-        CryptUnprotectData(
-            &input_blob,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &mut output,
-        )
-    };
-    if success == 0 {
-        return Err("无法解密密码：该配置只能由保存密码的 Windows 用户在原机器上使用".into());
-    }
-    let password =
-        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
-    unsafe {
-        LocalFree(output.pbData.cast());
-    }
-    String::from_utf8(password).map_err(|_| "解密后的密码不是有效 UTF-8".into())
-}
-
-#[cfg(not(windows))]
-pub(crate) fn unprotect_password(_value: &str) -> Result<String, String> {
-    Err("当前版本仅支持 Windows 的密码认证；请使用 SSH Agent 或私钥".into())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ensure_openable_url, host_key_lookup_name, local_browser_url};
+    use super::{ensure_openable_url, local_browser_url};
     use ssh_forward_config::{Endpoint, Tunnel, TunnelType};
 
     fn tunnel(host: &str) -> Tunnel {
@@ -473,24 +376,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn dpapi_round_trip() {
+    fn dpapi_produces_a_user_scoped_ciphertext() {
         let encrypted = super::protect_password("test-password-123").unwrap();
         assert_ne!(encrypted, "test-password-123");
-        assert_eq!(
-            super::unprotect_password(&encrypted).unwrap(),
-            "test-password-123"
-        );
-    }
-
-    #[test]
-    fn host_key_lookup_formats_ipv6_without_double_brackets() {
-        assert_eq!(
-            host_key_lookup_name("2001:db8::10", 2200),
-            "[2001:db8::10]:2200"
-        );
-        assert_eq!(
-            host_key_lookup_name("[2001:db8::10]", 2200),
-            "[2001:db8::10]:2200"
-        );
+        assert!(!encrypted.is_empty());
     }
 }

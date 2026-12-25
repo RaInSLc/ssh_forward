@@ -9,10 +9,9 @@ const tunnel: Tunnel = { id: "tunnel", name: "web", host_id: host.id, type: "loc
   enabled: true, auto_open_browser: false };
 
 describe("IPv6 endpoint links", () => {
-  it("produces a parseable HTTP URL matching the desktop browser URL", () => {
+  it("produces a copyable host:port that matches the local listener", () => {
     const model = presentTunnel(tunnel, [host]);
-    expect(model.copyAddress).toBe("http://[::1]:8080");
-    expect(new URL(model.copyAddress).hostname).toBe("[::1]");
+    expect(model.copyAddress).toBe("[::1]:8080");
     expect(model.sourceAddress).toBe("[::1]:8080");
     expect(model.targetAddress).toBe("[2001:db8::2]:80");
   });
@@ -28,6 +27,6 @@ describe("IPv6 endpoint links", () => {
 
   it.each(["127.0.0.1", "localhost"])("preserves %s links", (address) => {
     const model = presentTunnel({ ...tunnel, local: { host: address, port: 8080 } }, [host]);
-    expect(model.copyAddress).toBe(`http://${address}:8080`);
+    expect(model.copyAddress).toBe(`${address}:8080`);
   });
 });

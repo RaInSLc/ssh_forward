@@ -1,16 +1,15 @@
 use std::{
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    process::{Child, ChildStderr, Command, ExitStatus, Stdio},
+    process::{Child, ChildStderr, ExitStatus, Stdio},
     sync::{Arc, Condvar, Mutex},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
 use crate::{
-    ForwardSpec, SshError,
-    arguments::{check_local_port, openssh_arguments},
-    askpass::{self, AskpassScript},
+    ConnectionSpec, ForwardSpec, SshError,
+    arguments::{check_local_port, forward_arguments},
     logging::Diagnostics,
 };
 
@@ -31,7 +30,6 @@ pub struct OpenSshForward {
     process_group: Option<libc::pid_t>,
     #[cfg(windows)]
     job: Option<crate::windows_job::ScopedProcessJob>,
-    _askpass: Option<AskpassScript>,
     diagnostics: Arc<Mutex<Diagnostics>>,
     stderr_reader: Option<JoinHandle<()>>,
     reader_done: Arc<(Mutex<bool>, Condvar)>,
@@ -43,6 +41,7 @@ impl OpenSshForward {
         check_local_port(spec.tunnel)?;
         let diagnostics = Arc::new(Mutex::new(Diagnostics::new(spec.log_path)));
         if let Ok(mut diagnostics) = diagnostics.lock() {
+            diagnostics.expect_remote_forward(spec.tunnel);
             diagnostics.record(&format!(
                 "--- start tunnel={} type={:?} target={}@{}:{} ---",
                 spec.tunnel.name,
@@ -53,22 +52,23 @@ impl OpenSshForward {
             ));
         }
 
-        let askpass = askpass::prepare(spec.password)?;
-        let mut command = Command::new("ssh");
+        let connection = ConnectionSpec {
+            settings: spec.settings,
+            host: spec.host,
+            jump_host: spec.jump_host,
+            known_hosts: spec.known_hosts,
+        };
+        let mut command = connection.prepare(
+            forward_arguments(spec.tunnel),
+            None,
+            &spec.tunnel.custom_options,
+        )?;
         command
-            .args(openssh_arguments(spec))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         #[cfg(unix)]
         crate::unix_process::configure(&mut command);
-        if let Some(password) = spec.password {
-            let script = askpass.as_ref().expect("password requires askpass script");
-            command.env("SSH_ASKPASS", script.path());
-            command.env("SSH_ASKPASS_REQUIRE", "force");
-            command.env("DISPLAY", "ssh-forward");
-            command.env("SSH_FORWARD_PASSWORD", password);
-        }
 
         #[cfg(windows)]
         let (mut child, job) = {
@@ -97,7 +97,6 @@ impl OpenSshForward {
             process_group,
             #[cfg(windows)]
             job,
-            _askpass: askpass,
             diagnostics,
             stderr_reader,
             reader_done,
@@ -117,6 +116,12 @@ impl OpenSshForward {
         Ok(self.exit_status.is_none())
     }
 
+    pub fn remote_forward_confirmed(&self) -> bool {
+        self.diagnostics
+            .lock()
+            .is_ok_and(|diagnostics| diagnostics.remote_forward_confirmed())
+    }
+
     pub fn stderr_tail(&self) -> Vec<String> {
         self.diagnostics
             .lock()
@@ -126,18 +131,13 @@ impl OpenSshForward {
 
     /// 检查近期 stderr 中是否存在本地转发通道打开失败（远端目标不可达）。
     pub fn recent_channel_warning(&self) -> Option<String> {
-        let tail = self.stderr_tail();
-        tail.iter().rev().take(6).find_map(|line| {
-            let lower = line.to_ascii_lowercase();
-            if lower.contains("open failed")
-                || lower.contains("connect failed")
-                || lower.contains("administratively prohibited")
-            {
-                Some(format!("远端目标不可达：{}", line.trim()))
-            } else {
-                None
-            }
-        })
+        const KEYWORDS: [&str; 3] = [
+            "open failed",
+            "connect failed",
+            "administratively prohibited",
+        ];
+        let line = self.diagnostics.lock().ok()?.last_matching(&KEYWORDS)?;
+        Some(format!("远端目标不可达：{}", line.trim()))
     }
 
     pub fn exit_stderr_tail(&mut self) -> Vec<String> {
@@ -274,10 +274,17 @@ where
             if bytes.len() < MAX_STDERR_LINE_BYTES {
                 let allow = (MAX_STDERR_LINE_BYTES - bytes.len()).min(take);
                 bytes.extend_from_slice(&chunk[..allow]);
-                if allow < take {
+                if allow < take
+                    && chunk[allow..take]
+                        .iter()
+                        .any(|&byte| byte != b'\r' && byte != b'\n')
+                {
                     truncated = true;
                 }
-            } else {
+            } else if chunk[..take]
+                .iter()
+                .any(|&byte| byte != b'\r' && byte != b'\n')
+            {
                 truncated = true;
             }
             reader.consume(take);
@@ -344,6 +351,21 @@ mod tests {
     }
 
     #[test]
+    fn line_exactly_at_limit_is_not_marked_truncated() {
+        let mut input = vec![b'b'; MAX_STDERR_LINE_BYTES];
+        input.push(b'\n');
+        let mut lines = Vec::new();
+        read_stderr(&input[..], |line| {
+            lines.push(line);
+            true
+        })
+        .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].len(), MAX_STDERR_LINE_BYTES);
+        assert!(!lines[0].ends_with("...[truncated]"));
+    }
+
+    #[test]
     fn exit_tail_waits_for_final_stderr() {
         #[cfg(windows)]
         let mut child = Command::new("cmd")
@@ -370,7 +392,6 @@ mod tests {
             process_group: None,
             #[cfg(windows)]
             job: None,
-            _askpass: None,
             diagnostics,
             stderr_reader,
             reader_done,

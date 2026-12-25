@@ -5,11 +5,16 @@ use std::time::Duration;
 #[derive(Debug)]
 struct FakeForward {
     running: bool,
+    remote_confirmed: bool,
     stop_error: Option<String>,
     stopped: bool,
 }
 
 impl ForwardControl for FakeForward {
+    fn remote_forward_confirmed(&self) -> bool {
+        self.remote_confirmed
+    }
+
     fn running(&mut self) -> Result<bool, String> {
         Ok(self.running)
     }
@@ -25,6 +30,7 @@ impl ForwardControl for FakeForward {
 fn fake() -> FakeForward {
     FakeForward {
         running: true,
+        remote_confirmed: false,
         stop_error: None,
         stopped: false,
     }
@@ -262,10 +268,8 @@ fn readiness_rejects_early_exit_without_real_ssh() {
     assert!(error.contains("就绪前退出"));
 }
 
-/// 反向转发的监听端在远端，本机无从探测；判定依据是「进程仍存活」。
-/// 该隧道在本机 8080 并未监听，若误用本地探测逻辑会一直判未就绪。
 #[test]
-fn readiness_accepts_live_remote_forward_without_a_local_listener() {
+fn readiness_requires_remote_forward_confirmation() {
     let mut forward = fake();
     let mut store = RuntimeStore::<FakeForward>::new();
     let ticket = started(&mut store, "id");
@@ -276,6 +280,9 @@ fn readiness_accepts_live_remote_forward_without_a_local_listener() {
         host: "0.0.0.0".into(),
         port: 9090,
     });
+    let error = wait_until_ready(&mut forward, &reverse, 0, &ticket).unwrap_err();
+    assert!(error.contains("远端端口绑定确认"));
+    forward.remote_confirmed = true;
     wait_until_ready(&mut forward, &reverse, 1, &ticket).unwrap();
 }
 
@@ -347,4 +354,51 @@ fn clearing_inactive_removes_old_configuration_statuses() {
     store.set_desired("old", false);
     store.clear_inactive();
     assert!(store.status("old").is_none());
+}
+
+#[test]
+fn requeue_start_cancels_ticket_but_keeps_desired() {
+    let mut store = RuntimeStore::<FakeForward>::new();
+    let ticket = store.begin_start("id", true, true).unwrap();
+    store.requeue_start("id", &ticket);
+    assert!(ticket.cancelled());
+    assert_eq!(store.status("id").unwrap().state, "stopped");
+    // 自动来源保留 desired，下一次 begin_start 不需要再次 set_desired。
+    assert!(store.begin_start("id", false, false).is_some());
+}
+
+#[test]
+fn running_status_exposes_recent_channel_warning() {
+    let mut store = RuntimeStore::<FakeForward>::new();
+    let ticket = store.begin_start("id", true, false).unwrap();
+    store
+        .commit_start("id", &ticket, fake(), Instant::now())
+        .unwrap();
+    let forward = store.take_forward("id").unwrap();
+    store.finish_probe_with_warning(
+        "id",
+        forward,
+        Ok(true),
+        String::new(),
+        Some("远端目标不可达：connect failed".into()),
+        true,
+        Instant::now(),
+    );
+    let status = store.status("id").unwrap();
+    assert_eq!(status.state, "running");
+    assert_eq!(
+        status.message.as_deref(),
+        Some("远端目标不可达：connect failed")
+    );
+}
+
+#[test]
+fn all_ids_includes_terminal_entries() {
+    let mut store = RuntimeStore::<FakeForward>::new();
+    store.set_desired("failed", true);
+    store.fail_spawn("failed", "network down".into(), false, Instant::now());
+    store.set_desired("stopped", false);
+    let ids = store.all_ids();
+    assert!(ids.contains(&"failed".to_string()));
+    assert!(ids.contains(&"stopped".to_string()));
 }

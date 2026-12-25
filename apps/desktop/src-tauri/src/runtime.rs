@@ -12,7 +12,7 @@ const STABLE_CONNECTION_WINDOW: std::time::Duration = std::time::Duration::from_
 pub(crate) use crate::runtime_support::{
     AppState, ForwardControl, StartTicket, SupervisorHealth, TunnelStatus, cleanup_forwards,
     describe_exit, now_unix_ms, retry_message, running_status, status, statuses_by_name,
-    wait_until_ready,
+    stop_all_forwards, wait_until_ready,
 };
 
 pub(crate) struct RuntimeStore<F> {
@@ -254,12 +254,8 @@ impl<F> RuntimeStore<F> {
             .collect()
     }
 
-    pub(crate) fn active_ids(&self) -> Vec<String> {
-        self.entries
-            .keys()
-            .filter(|id| self.is_active(id))
-            .cloned()
-            .collect()
+    pub(crate) fn all_ids(&self) -> Vec<String> {
+        self.entries.keys().cloned().collect()
     }
 
     #[cfg(test)]

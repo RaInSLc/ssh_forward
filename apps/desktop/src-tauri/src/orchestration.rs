@@ -1,10 +1,10 @@
 use std::{path::Path, time::Instant};
 
-use ssh_forward_config::{AuthType, Config, Tunnel, load};
-use ssh_forward_core::{RuntimePaths, start_tunnel as start_core};
+use ssh_forward_config::{Config, Tunnel, load};
+use ssh_forward_core::{RuntimePaths, resolve_jump_host, start_tunnel as start_core};
 
 use crate::{
-    platform::{open_in_browser, prefetch_host_key, unprotect_password},
+    platform::open_in_browser,
     runtime::{AppState, ForwardControl, StartTicket, wait_until_ready},
 };
 
@@ -24,13 +24,18 @@ pub(crate) fn start_by_id(
     if state.shutdown.load(std::sync::atomic::Ordering::Acquire) {
         return Err("应用正在退出".into());
     }
+    let stop_epoch = state.stop_epoch.load(std::sync::atomic::Ordering::Acquire);
     let path = state
         .config_path
         .lock()
         .map_err(|_| "配置路径锁不可用")?
         .clone();
     let config = load(&path).map_err(|error| error.to_string())?;
+    if stop_epoch_changed(state, stop_epoch) {
+        return Ok(());
+    }
     if generation_changed(state, expected_generation) {
+        requeue_stale_source(state, tunnel_id, source);
         return Ok(());
     }
     let tunnel = config
@@ -58,17 +63,27 @@ pub(crate) fn start_by_id(
         }
         return Ok(());
     }
+    let mut stale_before_ticket = false;
     let start = {
         let mut runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
-        if generation_changed(state, expected_generation) {
-            return Ok(());
+        if generation_changed(state, expected_generation) || stop_epoch_changed(state, stop_epoch) {
+            stale_before_ticket = true;
+            None
+        } else {
+            runtime.begin_start(
+                tunnel_id,
+                source == StartSource::Manual,
+                source != StartSource::Reconnect,
+            )
         }
-        runtime.begin_start(
-            tunnel_id,
-            source == StartSource::Manual,
-            source != StartSource::Reconnect,
-        )
     };
+    if stale_before_ticket {
+        if !stop_epoch_changed(state, stop_epoch) && generation_changed(state, expected_generation)
+        {
+            requeue_stale_source(state, tunnel_id, source);
+        }
+        return Ok(());
+    }
     let ticket = match start {
         Some(ticket) => ticket,
         None => return Ok(()),
@@ -83,8 +98,16 @@ pub(crate) fn start_by_id(
     .unwrap_or_else(|_| Err("Tunnel 启动线程异常退出".into()));
     match result {
         Ok(mut forward) => {
-            if generation_changed(state, expected_generation) {
-                release_stale_start(state, tunnel_id, source, &ticket);
+            if generation_changed(state, expected_generation)
+                || stop_epoch_changed(state, stop_epoch)
+            {
+                if stop_epoch_changed(state, stop_epoch) {
+                    if let Ok(mut runtime) = state.runtime.lock() {
+                        runtime.cancel_start(tunnel_id, &ticket);
+                    }
+                } else {
+                    release_stale_start(state, tunnel_id, source, &ticket);
+                }
                 let _ = forward.stop_forward();
                 return Ok(());
             }
@@ -106,6 +129,12 @@ pub(crate) fn start_by_id(
             Ok(())
         }
         Err(error) => {
+            if stop_epoch_changed(state, stop_epoch) {
+                if let Ok(mut runtime) = state.runtime.lock() {
+                    runtime.cancel_start(tunnel_id, &ticket);
+                }
+                return Ok(());
+            }
             if generation_changed(state, expected_generation) {
                 release_stale_start(state, tunnel_id, source, &ticket);
                 return Ok(());
@@ -121,6 +150,12 @@ pub(crate) fn start_by_id(
             }
             Err(error)
         }
+    }
+}
+
+fn requeue_stale_source(state: &AppState, tunnel_id: &str, source: StartSource) {
+    if source != StartSource::Manual {
+        crate::supervisor::requeue_for_current_generation(state, tunnel_id.to_owned(), source);
     }
 }
 
@@ -149,6 +184,10 @@ fn generation_changed(state: &AppState, expected: Option<u64>) -> bool {
             .load(std::sync::atomic::Ordering::Acquire),
         expected,
     )
+}
+
+fn stop_epoch_changed(state: &AppState, expected: u64) -> bool {
+    state.stop_epoch.load(std::sync::atomic::Ordering::Acquire) != expected
 }
 
 fn generation_matches(current: u64, expected: Option<u64>) -> bool {
@@ -245,28 +284,24 @@ fn build_ready_forward(
         .iter()
         .find(|host| host.id == tunnel.host_id)
         .ok_or("未找到 Tunnel 对应的服务器")?;
-    let paths = RuntimePaths::for_tunnel(path, &tunnel.id);
-    if config.settings.host_key_policy.should_prefetch() {
-        prefetch_host_key(host, paths.known_hosts())?;
-    }
-    if ticket.cancelled() {
-        return Err("Tunnel 启动已取消".into());
-    }
-    let password = match host.auth.kind {
-        AuthType::Password => Some(unprotect_password(
-            host.auth
-                .encrypted_password
-                .as_deref()
-                .ok_or("该服务器使用旧密码配置；请编辑服务器并重新输入密码以迁移到加密配置")?,
-        )?),
-        _ => None,
+    let hop_count = if resolve_jump_host(config, host)
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
+        2
+    } else {
+        1
     };
-    let mut forward = start_core(config, &tunnel.name, paths.options(password.as_deref()))
-        .map_err(|error| error.to_string())?;
+    let paths = RuntimePaths::for_tunnel(path, &tunnel.id);
+    let mut forward =
+        start_core(config, &tunnel.name, paths.options()).map_err(|error| error.to_string())?;
     if let Err(error) = wait_until_ready(
         &mut forward,
         tunnel,
-        config.settings.connect_timeout_seconds,
+        config
+            .settings
+            .connect_timeout_seconds
+            .saturating_mul(hop_count),
         ticket,
     ) {
         let _ = forward.stop();

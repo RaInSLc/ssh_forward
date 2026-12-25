@@ -88,7 +88,6 @@ pub struct TunnelDraft {
 /// 启动转发的运行期选项，由壳层提供平台相关路径与凭据。
 #[derive(Debug, Clone, Default)]
 pub struct StartOptions<'a> {
-    pub password: Option<&'a str>,
     /// 应用私有 known_hosts 文件，避免污染用户主目录下的同名文件。
     pub known_hosts: Option<&'a Path>,
     /// OpenSSH stderr 的落盘路径。
@@ -290,6 +289,7 @@ pub fn upsert_tunnel(
             .enumerate()
             .any(|(position, existing)| {
                 Some(position) != index
+                    && existing.enabled
                     && existing.kind != TunnelType::Remote
                     && existing.local.port == tunnel.local.port
                     && listen_addresses_conflict(&existing.local.host, &tunnel.local.host)
@@ -347,26 +347,45 @@ pub fn start_tunnel(
             host.name
         )));
     }
-    if host.auth.kind == AuthType::Password && options.password.is_none() {
-        return Err(CoreError::CredentialMissing(format!(
-            "password credential for host '{}' was not found",
-            host.name
-        )));
-    }
-    let jump_host = host
-        .jump_host_id
-        .as_deref()
-        .and_then(|jump_id| config.hosts.iter().find(|host| host.id == jump_id));
+    let jump_host = resolve_jump_host(config, host)?;
 
     Ok(OpenSshForward::start(&ForwardSpec {
         settings: &config.settings,
         host,
         tunnel,
         jump_host,
-        password: options.password,
         known_hosts: options.known_hosts,
         log_path: options.log_path,
     })?)
+}
+
+pub fn resolve_jump_host<'a>(
+    config: &'a Config,
+    host: &Host,
+) -> Result<Option<&'a Host>, CoreError> {
+    let Some(id) = host.jump_host_id.as_deref() else {
+        return Ok(None);
+    };
+    if id == host.id || host.proxy_command.is_some() {
+        return Err(CoreError::Conflict(format!(
+            "invalid jump configuration for '{}'",
+            host.name
+        )));
+    }
+    let jump = config
+        .hosts
+        .iter()
+        .find(|jump| jump.id == id)
+        .ok_or_else(|| {
+            CoreError::NotFound(format!("jump host for '{}' was not found", host.name))
+        })?;
+    if !jump.enabled || jump.jump_host_id.is_some() {
+        return Err(CoreError::Conflict(format!(
+            "jump host '{}' must be enabled and use a single SSH hop",
+            jump.name
+        )));
+    }
+    Ok(Some(jump))
 }
 
 #[cfg(test)]
