@@ -108,19 +108,16 @@ pub(crate) fn get_available_port(host: Option<String>) -> Result<u16, String> {
 
 fn normalize_bind_host(host: Option<String>) -> Result<String, String> {
     let host = host.unwrap_or_else(|| "127.0.0.1".into());
-    let host = host.trim();
     let host = host
+        .trim()
         .strip_prefix('[')
         .and_then(|value| value.strip_suffix(']'))
-        .unwrap_or(host)
+        .unwrap_or(host.trim())
         .to_ascii_lowercase();
-    if matches!(
-        host.as_str(),
-        "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "::"
-    ) {
+    if host == "localhost" || host.parse::<std::net::IpAddr>().is_ok() {
         Ok(host)
     } else {
-        Err("端口探测仅支持本机绑定地址".into())
+        Err("端口探测仅支持合法 IP 地址或 localhost".into())
     }
 }
 
@@ -172,7 +169,11 @@ pub(crate) fn validate_config(
 ) -> Result<String, String> {
     let config = match path {
         Some(path) if !path.trim().is_empty() => {
-            load(&PathBuf::from(path.trim())).map_err(|error| error.to_string())?
+            let candidate = PathBuf::from(path.trim());
+            if !candidate.exists() {
+                return Err(format!("配置文件不存在：{}", candidate.display()));
+            }
+            load(&candidate).map_err(|error| error.to_string())?
         }
         _ => load_snapshot(&state)?.config,
     };
@@ -425,6 +426,7 @@ pub(crate) async fn get_tunnel_diagnostics(
 
 fn diagnostics_for(state: &AppState, name: &str) -> Result<String, String> {
     let (path, _, tunnel) = tunnel_by_name(state, name)?;
+    let missing = |p: &Path| format!("暂无诊断信息（日志文件 {} 不存在或为空）", p.display());
     if let Ok(runtime) = state.runtime.lock()
         && let Some(forward) = runtime.running(&tunnel.id)
     {
@@ -433,21 +435,11 @@ fn diagnostics_for(state: &AppState, name: &str) -> Result<String, String> {
             return Ok(text);
         }
         if let Some(log_path) = forward.log_path() {
-            return read_log_tail(log_path).ok_or_else(|| {
-                format!(
-                    "暂无诊断信息（日志文件 {} 不存在或为空）",
-                    log_path.display()
-                )
-            });
+            return read_log_tail(log_path).ok_or_else(|| missing(log_path));
         }
     }
     let log_path = tunnel_log_path(&path, &tunnel.id);
-    read_log_tail(&log_path).ok_or_else(|| {
-        format!(
-            "暂无诊断信息（日志文件 {} 不存在或为空）",
-            log_path.display()
-        )
-    })
+    read_log_tail(&log_path).ok_or_else(|| missing(&log_path))
 }
 
 #[tauri::command]
@@ -481,7 +473,7 @@ pub(crate) async fn restart_app(state: State<'_, AppState>, app: AppHandle) -> R
 }
 
 fn stop_by_id(state: &AppState, id: &str) -> Result<(), String> {
-    let mut forward = state
+    let (stop_gen, mut forward) = state
         .runtime
         .lock()
         .map_err(|_| "Tunnel 运行时锁不可用")?
@@ -490,7 +482,7 @@ fn stop_by_id(state: &AppState, id: &str) -> Result<(), String> {
         .as_mut()
         .map_or(Ok(()), ForwardControl::stop_forward);
     if let Ok(mut runtime) = state.runtime.lock() {
-        runtime.finish_stop(id, result.as_ref().err().cloned());
+        runtime.finish_stop(id, stop_gen, result.as_ref().err().cloned());
     }
     result
 }

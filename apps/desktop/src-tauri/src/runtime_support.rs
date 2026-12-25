@@ -274,7 +274,7 @@ pub(crate) fn stop_all_forwards(state: &AppState) {
         Err(poisoned) => poisoned.into_inner().all_ids(),
     };
     for id in ids {
-        let forward = match state.runtime.lock() {
+        let (stop_gen, forward) = match state.runtime.lock() {
             Ok(mut runtime) => runtime.cancel(&id),
             Err(poisoned) => poisoned.into_inner().cancel(&id),
         };
@@ -282,7 +282,7 @@ pub(crate) fn stop_all_forwards(state: &AppState) {
             .map(|mut forward| forward.stop_forward().err())
             .unwrap_or(None);
         if let Ok(mut runtime) = state.runtime.lock() {
-            runtime.finish_stop(&id, error);
+            runtime.finish_stop(&id, stop_gen, error);
         }
     }
 }

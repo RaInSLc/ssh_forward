@@ -44,6 +44,11 @@ const isLoopbackHost = (host: string) => {
   return value === "localhost" || value === "::1" || value.startsWith("127.");
 };
 
+const isWildcardHost = (host: string) => {
+  const value = bareHost(host);
+  return value === "0.0.0.0" || value === "::";
+};
+
 function jumpHostNames(host: Host | undefined, hosts: Host[]): string[] {
   const names: string[] = [];
   const seen = new Set<string>();
@@ -78,9 +83,11 @@ export function presentTunnel(
     : routeNodes.join(" -> ");
   const scopeHint = tunnel.type === "remote"
     ? "受服务端策略决定"
-    : isLoopbackHost(tunnel.local.host)
-      ? "仅本机可见"
-      : "非回环监听";
+    : tunnel.type === "dynamic" && isWildcardHost(tunnel.local.host)
+      ? "非回环监听，请确认访问范围"
+      : isLoopbackHost(tunnel.local.host)
+        ? "仅本机可见"
+        : "非回环监听";
   const base = {
     tunnel, host, status, running, starting, stopping, reconnecting, paused,
     statusLabel: statusLabels[status.state],
@@ -92,7 +99,7 @@ export function presentTunnel(
     return {
       ...base, modeShort: "SOCKS5", modeLong: "SOCKS5 动态代理",
       sourceLabel: "代理端口", sourceAddress: endpointAddress(tunnel.local.host, tunnel.local.port),
-      targetLabel: "出口", targetAddress: `${host?.hostname ?? "远端服务器"} 全网`,
+      targetLabel: "出口", targetAddress: host?.hostname ?? "远端服务器",
       copyAddress: `socks5://${endpointAddress(tunnel.local.host, tunnel.local.port)}`,
       copyLabel: "复制代理",
     };
@@ -102,7 +109,7 @@ export function presentTunnel(
       ...base, modeShort: "Remote", modeLong: "Remote 反向转发",
       sourceLabel: "远端绑定", sourceAddress: endpointAddress(remote.host, remote.port),
       targetLabel: "本地目标", targetAddress: endpointAddress(tunnel.local.host, tunnel.local.port),
-      copyAddress: isLoopbackHost(remote.host)
+      copyAddress: isLoopbackHost(remote.host) || !isWildcardHost(remote.host)
         ? endpointAddress(remote.host, remote.port)
         : endpointAddress(host?.hostname ?? "服务器地址", remote.port),
       copyLabel: "复制远端绑定地址",

@@ -70,7 +70,7 @@ fn concurrent_start_gets_one_atomic_placeholder() {
 fn manual_stop_suppresses_starting_and_retry() {
     let mut store = RuntimeStore::<FakeForward>::new();
     let ticket = started(&mut store, "id");
-    assert!(store.cancel("id").is_none());
+    assert!(store.cancel("id").1.is_none());
     assert!(ticket.cancelled());
     store.fail_start("id", &ticket, "failed".into(), true, Instant::now());
     assert!(
@@ -143,7 +143,7 @@ fn stopping_paused_tunnel_clears_desired_and_sets_stopped() {
         Instant::now(),
     );
     assert_eq!(store.status("id").unwrap().state, "paused");
-    assert!(store.cancel("id").is_none());
+    assert!(store.cancel("id").1.is_none());
     assert_eq!(store.status("id").unwrap().state, "stopped");
     assert!(store.begin_start("id", false, false).is_none());
 }
@@ -155,12 +155,13 @@ fn running_tunnel_is_stopping_until_process_termination_finishes() {
     store
         .commit_start("id", &ticket, fake(), Instant::now())
         .unwrap();
-    let forward = store.cancel("id").unwrap();
+    let (stop_gen, forward) = store.cancel("id");
+    let forward = forward.unwrap();
     assert_eq!(store.status("id").unwrap().state, "stopping");
     assert!(store.is_active("id"));
     assert!(store.begin_start("id", true, false).is_none());
     drop(forward);
-    store.finish_stop("id", None);
+    store.finish_stop("id", stop_gen, None);
     assert_eq!(store.status("id").unwrap().state, "stopped");
 }
 
@@ -172,9 +173,18 @@ fn short_lived_connection_keeps_retry_attempt() {
     store.fail_start("id", &first, "failed".into(), true, now);
     let retry = store.begin_start("id", false, false).unwrap();
     store.commit_start("id", &retry, fake(), now).unwrap();
-    let mut exited = store.take_forward("id").unwrap();
+    let (gen_id, mut exited) = store.take_forward("id").unwrap();
     exited.running = false;
-    store.finish_probe("id", exited, Ok(false), "again".into(), true, now);
+    store.finish_probe_with_warning(
+        "id",
+        gen_id,
+        exited,
+        Ok(false),
+        "again".into(),
+        None,
+        true,
+        now,
+    );
     assert!(
         store
             .due_retries(now + crate::retry::retry_delay("id", 2))
@@ -190,22 +200,26 @@ fn stable_connection_resets_retry_attempt() {
     store.fail_start("id", &first, "failed".into(), true, now);
     let retry = store.begin_start("id", false, false).unwrap();
     store.commit_start("id", &retry, fake(), now).unwrap();
-    let forward = store.take_forward("id").unwrap();
-    store.finish_probe(
+    let (gen_id, forward) = store.take_forward("id").unwrap();
+    store.finish_probe_with_warning(
         "id",
+        gen_id,
         forward,
         Ok(true),
         String::new(),
+        None,
         true,
         now + STABLE_CONNECTION_WINDOW,
     );
-    let mut exited = store.take_forward("id").unwrap();
+    let (gen_id, mut exited) = store.take_forward("id").unwrap();
     exited.running = false;
-    store.finish_probe(
+    store.finish_probe_with_warning(
         "id",
+        gen_id,
         exited,
         Ok(false),
         "again".into(),
+        None,
         true,
         now + STABLE_CONNECTION_WINDOW,
     );
@@ -227,12 +241,14 @@ fn first_success_consumes_browser_open_request() {
             .commit_start("id", &retry, fake(), Instant::now())
             .unwrap()
     );
-    let forward = store.take_forward("id").unwrap();
-    store.finish_probe(
+    let (gen_id, forward) = store.take_forward("id").unwrap();
+    store.finish_probe_with_warning(
         "id",
+        gen_id,
         forward,
         Ok(false),
         "again".into(),
+        None,
         true,
         Instant::now(),
     );
@@ -374,9 +390,10 @@ fn running_status_exposes_recent_channel_warning() {
     store
         .commit_start("id", &ticket, fake(), Instant::now())
         .unwrap();
-    let forward = store.take_forward("id").unwrap();
+    let (gen_id, forward) = store.take_forward("id").unwrap();
     store.finish_probe_with_warning(
         "id",
+        gen_id,
         forward,
         Ok(true),
         String::new(),
@@ -401,4 +418,30 @@ fn all_ids_includes_terminal_entries() {
     let ids = store.all_ids();
     assert!(ids.contains(&"failed".to_string()));
     assert!(ids.contains(&"stopped".to_string()));
+}
+
+#[test]
+fn stale_probe_and_stale_stop_never_overwrite_newer_generation() {
+    let mut store = RuntimeStore::<FakeForward>::new();
+    let now = Instant::now();
+    // 场景 1 & 2：巡检取走 1 -> 停止 -> 新启动取得票据 / 提交 2 -> 旧巡检 1 返回不得覆盖 2
+    let t1 = started(&mut store, "id");
+    store.commit_start("id", &t1, fake(), now).unwrap();
+    let (gen1, fwd1) = store.take_forward("id").unwrap();
+    let (stop_gen1, taken_on_stop) = store.cancel("id");
+    assert!(taken_on_stop.is_none());
+    let t2 = store.begin_start("id", true, false).unwrap();
+    assert!(
+        store
+            .finish_probe_with_warning("id", gen1, fwd1, Ok(true), String::new(), None, true, now)
+            .is_some()
+    );
+    assert_eq!(store.status("id").unwrap().state, "starting");
+    assert!(store.commit_start("id", &t2, fake(), now).is_ok());
+    assert_eq!(store.status("id").unwrap().state, "running");
+
+    // 场景 3：过期停止完成不得清除已提交的新运行代次 2
+    store.finish_stop("id", stop_gen1, None);
+    assert_eq!(store.status("id").unwrap().state, "running");
+    assert!(store.running("id").is_some());
 }

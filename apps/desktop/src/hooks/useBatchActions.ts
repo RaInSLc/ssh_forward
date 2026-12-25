@@ -44,7 +44,7 @@ export function useBatchActions(
   const [retry, setRetry] = useState<{ command: BatchCommand; items: Tunnel[] } | null>(null);
   const [result, setResult] = useState("");
 
-  const run = async (command: BatchCommand, items: Tunnel[]) => {
+  const run = async (command: BatchCommand, items: Tunnel[], initialStopEpoch?: number) => {
     if (lock.current || !items.length) return;
     if (actionLock.current) {
       setResult("其他操作进行中，请稍后再试");
@@ -58,11 +58,17 @@ export function useBatchActions(
     setResult("正在读取最新状态...");
     let succeeded = 0;
     let skipped = 0;
+    let cancelled = 0;
     const failures: string[] = [];
     const failedItems: Tunnel[] = [];
     const startedIds: string[] = [];
     try {
       const latest = await invoke<Snapshot>("get_snapshot");
+      if (initialStopEpoch !== undefined && latest.stopEpoch !== initialStopEpoch) {
+        setRetry(null);
+        setResult("批量操作已取消：状态已变化，请重新操作");
+        return;
+      }
       setRetry(null);
       const queue: Tunnel[] = [];
       for (const selected of items) {
@@ -75,7 +81,7 @@ export function useBatchActions(
           : state === "stopped");
         if (shouldSkip) {
           skipped += 1;
-          setProgress({ done: succeeded + skipped + failures.length, total: items.length });
+          setProgress({ done: succeeded + skipped + cancelled + failures.length, total: items.length });
         } else {
           queue.push(tunnel);
         }
@@ -124,11 +130,13 @@ export function useBatchActions(
                   if (command === "start_tunnel") startedIds.push(tunnel.id);
                 })
                 .catch((error) => {
-                  failures.push(`${tunnel.name}: ${String(error)}`);
-                  failedItems.push(tunnel);
-                  if (command === "start_tunnel" && isCancelError(error)) {
+                  if (isCancelError(error)) {
+                    cancelled += 1;
                     cancel.current = true;
                     setCancelRequested(true);
+                  } else {
+                    failures.push(`${tunnel.name}: ${String(error)}`);
+                    failedItems.push(tunnel);
                   }
                 })
                 .finally(() => {
@@ -140,7 +148,7 @@ export function useBatchActions(
                   }
                   const pos = activeNames.indexOf(tunnel.name);
                   if (pos >= 0) activeNames.splice(pos, 1);
-                  setProgress({ done: succeeded + skipped + failures.length, total: items.length });
+                  setProgress({ done: succeeded + skipped + cancelled + failures.length, total: items.length });
                   syncInFlight();
                   schedule();
                 });
@@ -153,9 +161,9 @@ export function useBatchActions(
       if (startedIds.length > 0) {
         onTunnelUsed?.(startedIds);
       }
-      const remaining = items.length - succeeded - skipped - failures.length;
+      const remaining = items.length - succeeded - skipped - cancelled - failures.length;
       setRetry(failedItems.length ? { command, items: failedItems } : null);
-      setResult(`批量操作${remaining ? "已取消" : "完成"}：成功 ${succeeded}，跳过 ${skipped}，失败 ${failures.length}${remaining ? `，未执行 ${remaining}` : ""}${failures.length ? `\n${failures.join("\n")}` : ""}`);
+      setResult(`批量操作${remaining || cancelled ? "已取消" : "完成"}：成功 ${succeeded}，跳过 ${skipped}，失败 ${failures.length}${cancelled ? `，已取消 ${cancelled}` : ""}${remaining ? `，未执行 ${remaining}` : ""}${failures.length ? `\n${failures.join("\n")}` : ""}`);
     } catch (error) {
       setResult(`批量操作未执行：${String(error)}`);
     } finally {
@@ -170,7 +178,8 @@ export function useBatchActions(
     requestCancel: () => { cancel.current = true; setCancelRequested(true); },
     reset: () => {
       setSelectedIds([]); setRetry(null); setResult(""); setProgress({ done: 0, total: 0 });
-      cancel.current = false; setCancelRequested(false);
+      if (lock.current) { cancel.current = true; setCancelRequested(true); }
+      else { cancel.current = false; setCancelRequested(false); }
     },
   };
 }

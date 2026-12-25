@@ -225,3 +225,78 @@ fn rejects_option_like_or_whitespace_host_tokens() {
     bad_host.username = "alice bob".into();
     assert!(validate(&config(vec![bad_host], vec![])).is_err());
 }
+
+#[test]
+fn rejects_newly_disabled_custom_options() {
+    for option in [
+        "HostName=evil.test",
+        "HostKeyAlias=spoofed",
+        "User=root",
+        "Port=2222",
+        "ProxyJump=bastion",
+    ] {
+        assert!(
+            validate_custom_options(&[option.into()]).is_err(),
+            "{option}"
+        );
+        let mut owner = host("11111111-1111-1111-1111-111111111111", "owner");
+        owner.custom_options = vec![option.into()];
+        assert!(validate(&config(vec![owner], vec![])).is_err(), "{option}");
+    }
+    assert!(validate_custom_options(&["Compression=no".into()]).is_ok());
+}
+
+#[test]
+fn rejects_enabled_local_and_dynamic_tunnels_sharing_listen_port() {
+    let target = host("11111111-1111-1111-1111-111111111111", "target");
+    let local = Tunnel {
+        id: "22222222-2222-2222-2222-222222222222".into(),
+        name: "local".into(),
+        host_id: target.id.clone(),
+        kind: TunnelType::Local,
+        local: Endpoint::localhost(13306),
+        remote: Some(Endpoint::localhost(3306)),
+        gateway_ports: false,
+        custom_options: Vec::new(),
+        auto_start: false,
+        auto_reconnect: true,
+        auto_open_browser: false,
+        browser_path: None,
+        enabled: true,
+    };
+    let mut dynamic = Tunnel {
+        id: "33333333-3333-3333-3333-333333333333".into(),
+        name: "dynamic".into(),
+        host_id: target.id.clone(),
+        kind: TunnelType::Dynamic,
+        local: Endpoint {
+            host: "127.0.0.1".into(),
+            port: 13306,
+        },
+        remote: None,
+        gateway_ports: false,
+        custom_options: Vec::new(),
+        auto_start: false,
+        auto_reconnect: true,
+        auto_open_browser: false,
+        browser_path: None,
+        enabled: true,
+    };
+    assert!(
+        validate(&config(
+            vec![target.clone()],
+            vec![local.clone(), dynamic.clone()]
+        ))
+        .is_err()
+    );
+
+    let mut disabled = dynamic.clone();
+    disabled.enabled = false;
+    validate(&config(vec![target.clone()], vec![local.clone(), disabled])).unwrap();
+
+    let mut remote = dynamic;
+    remote.kind = TunnelType::Remote;
+    remote.local.host = "0.0.0.0".into();
+    remote.remote = Some(Endpoint::localhost(8080));
+    validate(&config(vec![target], vec![local, remote])).unwrap();
+}

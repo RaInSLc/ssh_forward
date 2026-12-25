@@ -9,8 +9,9 @@ use crate::runtime::AppState;
 
 /// 在系统原生终端中打开指定服务器的交互式 SSH 会话。
 ///
-/// - Windows 密码认证或跳板机主机：复用 `ConnectionSpec::prepare`（DPAPI 密文 askpass + 内部跳板代理）
-///   直接以独立控制台拉起 `ssh`，全程不向命令行或磁盘暴露明文密码，自动完成跳板机与目标机认证。
+/// - Windows 密码认证或跳板机主机：复用 `ConnectionSpec::prepare_interactive`（DPAPI 密文 askpass +
+///   内部跳板代理）直接以独立控制台拉起 `ssh`，全程不向命令行或磁盘暴露明文密码，
+///   跳板机与目标机的交互式口令提示在终端窗口内完成。
 /// - 非密码直连主机：优先拉起 Windows Terminal（`wt.exe`），不存在时回退系统控制台。
 #[tauri::command]
 pub(crate) async fn open_host_terminal(
@@ -47,14 +48,11 @@ fn open_host_terminal_sync(state: &AppState, name: &str) -> Result<String, Strin
             known_hosts: Some(&known_hosts),
         };
         let command = spec
-            .prepare(Vec::new(), None, &[])
+            .prepare_interactive()
             .map_err(|error| format!("准备 SSH 终端连接失败：{error}"))?;
         let title = format_terminal_title(host);
         spawn_managed_windows_console(&title, &command)?;
-        return Ok(format!(
-            "已在系统终端中打开「{}」（已通过安全凭据自动认证）",
-            host.name
-        ));
+        return Ok("已请求打开系统终端，请在终端窗口查看登录结果".into());
     }
 
     let ssh_args = interactive_ssh_arguments(&config.settings, host, jump_host, Some(&known_hosts));
@@ -69,10 +67,7 @@ fn open_host_terminal_sync(state: &AppState, name: &str) -> Result<String, Strin
 
 #[allow(dead_code)]
 fn needs_managed_session(host: &Host, jump_host: Option<&Host>) -> bool {
-    host.auth.kind == AuthType::Password
-        || jump_host.is_some_and(|jump| {
-            jump.auth.kind == AuthType::Password || jump.auth.kind == AuthType::PrivateKey
-        })
+    host.auth.kind == AuthType::Password || jump_host.is_some()
 }
 
 fn resolve_host_for_terminal<'a>(

@@ -33,6 +33,9 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Config {
             command: ConfigCommand::Validate,
         } => {
+            if !cli.config.exists() {
+                return Err(anyhow!("配置文件不存在: {}", cli.config.display()));
+            }
             let config = load(&cli.config)?;
             validate(&config)?;
             println!("Configuration is valid: {}", cli.config.display());

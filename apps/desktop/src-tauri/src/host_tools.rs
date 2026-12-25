@@ -50,44 +50,6 @@ fn same_connection_identity(existing: &Host, draft: &HostDraft) -> bool {
         && existing.proxy_command.as_deref() == clean(draft.proxy_command.as_deref())
 }
 
-fn validate_custom_options(options: &[String]) -> Result<(), String> {
-    const MANAGED: [&str; 16] = [
-        "localforward",
-        "dynamicforward",
-        "remoteforward",
-        "exitonforwardfailure",
-        "userknownhostsfile",
-        "stricthostkeychecking",
-        "proxyjump",
-        "proxycommand",
-        "localcommand",
-        "permitlocalcommand",
-        "remotecommand",
-        "knownhostscommand",
-        "pkcs11provider",
-        "securitykeyprovider",
-        "match",
-        "include",
-    ];
-    for option in options {
-        if option.chars().any(char::is_control) {
-            return Err("自定义选项不能包含控制字符".into());
-        }
-        let name = option
-            .trim()
-            .split(|ch: char| ch == '=' || ch.is_whitespace())
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if MANAGED.contains(&name.as_str()) {
-            return Err(format!(
-                "自定义选项 '{name}' 由 SSH Forward 托管，不能用于测试连接"
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn test_host_connection_sync(
     state: &AppState,
     input: HostInput,
@@ -100,7 +62,8 @@ fn test_host_connection_sync(
         .clone();
     let config = load(&path).map_err(|error| error.to_string())?;
     let draft = host_draft(input)?;
-    validate_custom_options(&draft.custom_options)?;
+    ssh_forward_config::validate_custom_options(&draft.custom_options)
+        .map_err(|error| error.to_string())?;
     let existing =
         original_name.and_then(|name| config.hosts.iter().find(|item| item.name == name));
 

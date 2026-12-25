@@ -58,7 +58,7 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         require_ssh_token(&host.hostname, "host hostname")?;
         require_ssh_token(&host.username, "host username")?;
         require_port(host.port, "host port")?;
-        validate_custom_options(&host.custom_options, &host.name)?;
+        validate_custom_options_for(&host.custom_options, &host.name)?;
         if let Some(jump_id) = &host.jump_host_id
             && jump_id == &host.id
         {
@@ -135,7 +135,7 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         require_id(&mut ids, &tunnel.id, "tunnel")?;
         require_nonempty(&tunnel.name, "tunnel name")?;
         require_unique_name(&mut tunnel_names, &tunnel.name, "tunnel")?;
-        validate_custom_options(&tunnel.custom_options, &tunnel.name)?;
+        validate_custom_options_for(&tunnel.custom_options, &tunnel.name)?;
         if let Some(browser_path) = tunnel
             .browser_path
             .as_deref()
@@ -185,11 +185,33 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             )));
         }
     }
+    let active: Vec<_> = config
+        .tunnels
+        .iter()
+        .filter(|tunnel| tunnel.enabled && tunnel.kind != TunnelType::Remote)
+        .collect();
+    for (index, left) in active.iter().enumerate() {
+        for right in &active[index + 1..] {
+            if left.local.port == right.local.port
+                && listen_addresses_conflict(&left.local.host, &right.local.host)
+            {
+                return Err(ConfigError::Validation(format!(
+                    "tunnel '{}' and tunnel '{}' conflict on local port {}",
+                    left.name, right.name, left.local.port
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
-fn validate_custom_options(options: &[String], owner: &str) -> Result<(), ConfigError> {
-    const MANAGED: [&str; 16] = [
+/// 校验自定义选项列表，拒绝包含控制字符或由 SSH Forward 托管的 OpenSSH 选项。
+pub fn validate_custom_options(options: &[String]) -> Result<(), ConfigError> {
+    validate_custom_options_for(options, "configuration")
+}
+
+fn validate_custom_options_for(options: &[String], owner: &str) -> Result<(), ConfigError> {
+    const MANAGED: [&str; 20] = [
         "localforward",
         "dynamicforward",
         "remoteforward",
@@ -198,6 +220,10 @@ fn validate_custom_options(options: &[String], owner: &str) -> Result<(), Config
         "stricthostkeychecking",
         "proxyjump",
         "proxycommand",
+        "hostname",
+        "hostkeyalias",
+        "user",
+        "port",
         "localcommand",
         "permitlocalcommand",
         "remotecommand",

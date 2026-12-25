@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.41] - 2026-12-25
+
+### Fixed
+- **P1-01 连接身份高级选项统一拦截**：在 `ssh-forward-config` 禁用列表中新增 `HostName`、`HostKeyAlias`、`User`、`Port`、`ProxyJump` 并导出 `validate_custom_options`，桌面端连接测试复用于配置层校验，防止高级选项静默改写实际目标或主机密钥查找标识。
+- **P1-02 系统终端逐跳身份对齐与提示修正**：`ConnectionSpec` 新增 `prepare_interactive`（不附加 `BatchMode=yes`，保留交互口令输入能力），Windows 下所有跳板机终端统一走托管跳板代理与隔离 `known_hosts`，并将提示改为「已请求打开系统终端，请在终端窗口查看登录结果」。
+- **P1-03 启停序号覆盖首次快照前与单项启动**：批量启动在请求快照前捕获 `initialStopEpoch`，停止序号变化时立即中止；单项启动透传 `expectedStopEpoch`；被取消的启动不再计入失败重试列表或使用热度统计；切换配置重置批次时主动置取消标记。
+- **P1-04 运行时巡检与停止代次核对**：为 `RuntimePhase::Running` 与 `Stopping` 绑定运行代次（`generation`），过期巡检与重叠停止结果均不得覆盖新启动或新提交的转发句柄，并补充全场景回归测试。
+- **P1-05 配置失效期间重连保留、空文件校验与慢失败可见**：配置盘临时不可读时巡检保留重连机会，配置恢复后按最新配置自动复核重连；CLI 与桌面端 `validate_config` 显式拒绝不存在的配置文件；前端慢轮询失败分支接入防饥饿计数，确保连续慢失败及时提示。
+- **P2-01~P2-04 诊断、日志、指定网卡与分享脱敏一致性**：
+  - 修复 `read_log_tail` 窗口扩大至文件开头时未 `seek(0)` 导致约 80 KiB 日志读空的缺陷并补回归单测；
+  - 健康检查默认只读（不盲发 HTTP `HEAD /`），隧道未运行时跳过端口探测避免误判其它进程占用；
+  - `get_available_port`、前端 `listenAddressesConflict`、配置层 `validate` 统一支持任意合法网卡 IP 与同族通配端口冲突检测；修正 Remote 具体网卡复制地址与 Dynamic 非回环提示文案；
+  - `sanitize_for_sharing` 默认关闭 `auto_start` 与 `auto_open_browser`，避免导入分享配置后自动连接或打开浏览器。
+
 ## [0.1.40] - 2026-12-25
 
 ### Fixed

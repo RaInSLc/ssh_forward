@@ -116,9 +116,11 @@ export default function App() {
         if (snapshotNoticeActive.current) { setNotice("配置已同步"); snapshotNoticeActive.current = false; }
         if (res.config?.settings && !settingsDirty.current) setSettingsForm(settingsFromSnapshot(res.config.settings));
       } catch (error) {
-        if (requestId === snapshotRequestId.current && !snapshotQueued.current) {
-          consecutiveSkippedSnapshots.current = 0;
-          snapshotNoticeActive.current = true; setNotice(String(error));
+        if (requestId === snapshotRequestId.current) {
+          if (snapshotQueued.current && consecutiveSkippedSnapshots.current === 0) {
+            consecutiveSkippedSnapshots.current += 1;
+          } else { consecutiveSkippedSnapshots.current = 0;
+            snapshotNoticeActive.current = true; setNotice(String(error)); }
         }
       } finally {
         snapshotInFlight.current = null;
@@ -132,6 +134,8 @@ export default function App() {
     return request;
   };
   const batch = useBatchActions(loadData, actionLock, markTunnelsUsed);
+  const runBatch = (command: "start_tunnel" | "stop_tunnel", items: Tunnel[]) =>
+    batch.run(command, items, snapshot?.stopEpoch);
   const tunnelIds = tunnels.map((tunnel) => tunnel.id).join("\n");
 
   useEffect(() => {
@@ -176,7 +180,8 @@ export default function App() {
     }
     if (!bypassActionLock) actionLock.current = true;
     try {
-      await invoke(command, payload);
+      await invoke(command, command === "start_tunnel" && snapshot?.stopEpoch !== undefined
+        ? { ...payload, expectedStopEpoch: snapshot.stopEpoch } : payload);
       if ((command === "start_tunnel" || command === "open_tunnel_in_browser") && typeof payload.name === "string") {
         const used = tunnels.find((item) => item.name === payload.name);
         if (used) markTunnelsUsed([used.id]);
@@ -372,7 +377,7 @@ export default function App() {
     setLoadingDiagnostics(true); setDiagnostics({ tunnel: tunnel.name, text: "" });
     try {
       const result = await invoke<string>("check_tunnel_health", {
-        name: tunnel.name, probeHttp: tunnel.type === "local",
+        name: tunnel.name, probeHttp: false,
       });
       if (requestId === diagnosticsRequestId.current) {
         setDiagnostics({ tunnel: tunnel.name, text: typeof result === "string" ? result : JSON.stringify(result, null, 2) });
@@ -449,14 +454,14 @@ export default function App() {
         statusFilter={statusFilter} setStatusFilter={setStatusFilter} />
       <BatchToolbar tunnels={sortedTunnels} groups={hostGroups} selectedIds={batch.selectedIds} setSelectedIds={batch.setSelectedIds}
         busy={batch.busy} cancelRequested={batch.cancelRequested} progress={batch.progress} retry={batch.retry}
-        result={batch.result} run={batch.run} requestCancel={batch.requestCancel} />
+        result={batch.result} run={runBatch} requestCancel={batch.requestCancel} />
       <TunnelList hosts={hosts} tunnels={tunnels} statuses={statuses} groups={displayedGroups} groupByHost={groupByHost}
         collapsedGroups={collapsedGroups} viewMode={viewMode} advancedMode={advancedMode} selectedIds={batch.selectedIds}
         pinnedIds={pinnedIds} batchBusy={batch.busy} copiedId={copiedId}
         hasActiveFilter={Boolean(searchQuery.trim() || statusFilter !== "all")}
         toggleGroup={(key) => setCollapsedGroups((items) => items.includes(key) ? items.filter((item) => item !== key) : [...items, key])}
         toggleSelected={toggleSelected} togglePinned={togglePinned} setSelectedIds={batch.setSelectedIds}
-        runGroup={batch.run} copy={copy} action={action} edit={(tunnel) => void openTunnel(tunnel)} duplicate={duplicateTunnel}
+        runGroup={runBatch} copy={copy} action={action} edit={(tunnel) => void openTunnel(tunnel)} duplicate={duplicateTunnel}
         remove={removeTunnel} diagnostics={showDiagnostics} checkHealth={checkTunnelHealth} editHost={openHost} />
     </section>
     {panel === "host" && <HostFormModal editing={hostEditing} form={hostForm} setForm={setHostForm} hosts={hosts}

@@ -188,7 +188,7 @@ fn probe_running(state: &AppState, config: Option<&Config>) {
         .map(|runtime| runtime.running_ids())
         .unwrap_or_default();
     for id in ids {
-        let Some(mut forward) = state
+        let Some((generation, mut forward)) = state
             .runtime
             .lock()
             .ok()
@@ -211,7 +211,8 @@ fn probe_running(state: &AppState, config: Option<&Config>) {
             Some(config) => describe_exit(config, &id, &stderr),
             None => describe_exit(&Config::default(), &id, &stderr),
         };
-        let reconnect = config.is_some_and(|config| {
+        // 配置盘临时不可读时保留自动重连机会，待配置恢复后由 start_due_retries 按最新配置复核。
+        let reconnect = config.map_or(true, |config| {
             config
                 .tunnels
                 .iter()
@@ -221,6 +222,7 @@ fn probe_running(state: &AppState, config: Option<&Config>) {
         let returned = state.runtime.lock().ok().and_then(|mut runtime| {
             runtime.finish_probe_with_warning(
                 &id,
+                generation,
                 forward,
                 result,
                 reason,

@@ -99,17 +99,21 @@ fn format_health_report(
         }
         TunnelType::Local | TunnelType::Dynamic => {
             let probe_addr = local_probe_addr(&tunnel.local.host, tunnel.local.port);
-            match connect_local(probe_addr) {
-                Ok(mut stream) => {
-                    lines.push(format!("本地端口监听：正常（已连通 {}）", probe_addr));
-                    if probe_http && tunnel.kind == TunnelType::Local && state_name == "running" {
-                        lines.push(format!("HTTP 只读探测：{}", probe_http_head(&mut stream)));
-                    } else if probe_http && state_name != "running" {
-                        lines.push("HTTP 只读探测：已跳过（隧道未处于 running 状态）".into());
+            if state_name != "running" {
+                lines.push("本地端口监听：隧道未运行（跳过端口探测，避免误判其它进程占用）".into());
+            } else {
+                match connect_local(probe_addr) {
+                    Ok(mut stream) => {
+                        lines.push(format!("本地端口监听：正常（已连通 {}）", probe_addr));
+                        if probe_http {
+                            lines.push(format!("HTTP 只读探测：{}", probe_http_head(&mut stream)));
+                        } else {
+                            lines.push("仅验证本地端口连通性，未发送应用层请求".into());
+                        }
                     }
-                }
-                Err(error) => {
-                    lines.push(format!("本地端口监听：未连通（{}：{error}）", probe_addr));
+                    Err(error) => {
+                        lines.push(format!("本地端口监听：未连通（{}：{error}）", probe_addr));
+                    }
                 }
             }
         }
@@ -222,10 +226,8 @@ pub(crate) fn read_log_tail(path: &Path) -> Option<String> {
     loop {
         let start = len.saturating_sub(window);
         let mut reader = std::io::BufReader::new(&file);
-        if start > 0 {
-            use std::io::{Seek, SeekFrom};
-            reader.seek(SeekFrom::Start(start)).ok()?;
-        }
+        use std::io::{Seek, SeekFrom};
+        reader.seek(SeekFrom::Start(start)).ok()?;
         let mut buffer = Vec::new();
         use std::io::Read;
         reader.read_to_end(&mut buffer).ok()?;
@@ -276,6 +278,21 @@ mod tests {
         assert_eq!(lines.len(), DIAGNOSTIC_LINE_LIMIT);
         assert_eq!(lines.first(), Some(&"line-9800"));
         assert_eq!(lines.last(), Some(&"line-9999"));
+    }
+
+    #[test]
+    fn reads_log_tail_after_window_growth() {
+        let dir = temp_dir("growth");
+        let path = dir.join("tunnel.log");
+        let payload = "x".repeat(1020);
+        let content: String = (0..80).map(|i| format!("{i:02}-{payload}\n")).collect();
+        assert_eq!(content.len(), 80 * 1024);
+        std::fs::write(&path, content).unwrap();
+        let tail = read_log_tail(&path).unwrap();
+        let lines: Vec<_> = tail.lines().collect();
+        assert_eq!(lines.len(), 80);
+        assert!(lines.first().unwrap().starts_with("00-"));
+        assert!(lines.last().unwrap().starts_with("79-"));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use serde_json::Value;
 
 pub use browser::parse_browser_access;
 pub use model::*;
-pub use validation::{ConfigError, listen_addresses_conflict, validate};
+pub use validation::{ConfigError, listen_addresses_conflict, validate, validate_custom_options};
 
 pub const CONFIG_VERSION: u32 = 2;
 static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -30,6 +30,8 @@ pub fn sanitize_for_sharing(config: &Config) -> Config {
     for tunnel in &mut sanitized.tunnels {
         tunnel.browser_path = None;
         tunnel.custom_options.clear();
+        tunnel.auto_start = false;
+        tunnel.auto_open_browser = false;
     }
     sanitized
 }

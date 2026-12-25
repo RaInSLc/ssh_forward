@@ -22,9 +22,20 @@ describe("IPv6 endpoint links", () => {
     expect(presentTunnel({ ...tunnel, type: "dynamic" }, [host]).copyAddress)
       .toBe("socks5://[::1]:8080");
     const remote = presentTunnel({ ...tunnel, type: "remote" }, [host]);
-    expect(remote.copyAddress).toBe("[2001:db8::1]:80");
+    expect(remote.copyAddress).toBe("[2001:db8::2]:80");
     expect(remote.sourceAddress).toBe("[2001:db8::2]:80");
     expect(remote.targetAddress).toBe("[::1]:8080");
+  });
+
+  it("keeps specific non-loopback remote bind addresses without the SSH hostname", () => {
+    const remote = presentTunnel({
+      ...tunnel, type: "remote", remote: { host: "10.0.0.5", port: 9000 },
+    }, [host]);
+    expect(remote.copyAddress).toBe("10.0.0.5:9000");
+    const wildcard = presentTunnel({
+      ...tunnel, type: "remote", remote: { host: "0.0.0.0", port: 9000 },
+    }, [host]);
+    expect(wildcard.copyAddress).toBe("[2001:db8::1]:9000");
   });
 
   it.each(["127.0.0.1", "localhost"])("preserves %s links", (address) => {
@@ -60,5 +71,15 @@ describe("route chain and scope hint", () => {
       .toBe("非回环监听");
     expect(presentTunnel({ ...tunnel, type: "remote" }, [host]).scopeHint)
       .toBe("受服务端策略决定");
+  });
+
+  it("warns about wildcard dynamic listeners without the 全网 wording", () => {
+    const model = presentTunnel({
+      ...tunnel, type: "dynamic", local: { host: "0.0.0.0", port: 1080 },
+    }, [host]);
+    expect(model.scopeHint).toBe("非回环监听，请确认访问范围");
+    expect(model.targetAddress).toBe("2001:db8::1");
+    expect(model.targetAddress).not.toContain("全网");
+    expect(presentTunnel({ ...tunnel, type: "dynamic" }, [host]).scopeHint).toBe("仅本机可见");
   });
 });

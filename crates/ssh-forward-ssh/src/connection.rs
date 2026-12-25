@@ -14,9 +14,27 @@ pub struct ConnectionSpec<'a> {
 impl ConnectionSpec<'_> {
     pub fn prepare(
         &self,
+        arguments: Vec<String>,
+        identity_override: Option<&Path>,
+        custom_options: &[String],
+    ) -> Result<Command, SshError> {
+        self.prepare_with_session(arguments, identity_override, custom_options, true)
+    }
+
+    /// 构建用于系统终端交互式登录的外层 `ssh` 命令。
+    ///
+    /// 复用与 [`Self::prepare`] 相同的跳板代理、DPAPI askpass 与 `known_hosts` 隔离，
+    /// 但不附加 `BatchMode=yes`，允许带口令私钥在终端中交互提示输入口令。
+    pub fn prepare_interactive(&self) -> Result<Command, SshError> {
+        self.prepare_with_session(Vec::new(), None, &[], false)
+    }
+
+    fn prepare_with_session(
+        &self,
         mut arguments: Vec<String>,
         identity_override: Option<&Path>,
         custom_options: &[String],
+        batch_mode: bool,
     ) -> Result<Command, SshError> {
         let credential = if identity_override.is_none() {
             password_credential(self.host)?
@@ -40,13 +58,14 @@ impl ConnectionSpec<'_> {
             let proxy = jump::configure(&mut command, self, host, password_credential(host)?)?;
             option(&mut arguments, &proxy);
         }
-        arguments.extend(connection_arguments(
+        arguments.extend(connection_arguments_with_mode(
             self.settings,
             self.host,
             self.known_hosts,
             identity_override,
             self.jump_host.is_some(),
             custom_options,
+            batch_mode,
         ));
         command.args(arguments);
         Ok(command)
@@ -104,6 +123,26 @@ pub(crate) fn connection_arguments(
     isolated: bool,
     custom_options: &[String],
 ) -> Vec<String> {
+    connection_arguments_with_mode(
+        settings,
+        host,
+        known_hosts,
+        identity_override,
+        isolated,
+        custom_options,
+        true,
+    )
+}
+
+fn connection_arguments_with_mode(
+    settings: &Settings,
+    host: &Host,
+    known_hosts: Option<&Path>,
+    identity_override: Option<&Path>,
+    isolated: bool,
+    custom_options: &[String],
+    batch_mode: bool,
+) -> Vec<String> {
     let mut arguments = Vec::new();
     for value in [
         format!("ConnectTimeout={}", settings.connect_timeout_seconds),
@@ -142,7 +181,7 @@ pub(crate) fn connection_arguments(
         ] {
             option(&mut arguments, value);
         }
-    } else if isolated || identity_override.is_some() {
+    } else if (isolated || identity_override.is_some()) && batch_mode {
         option(&mut arguments, "BatchMode=yes");
         if identity_override.is_some() {
             option(&mut arguments, "PreferredAuthentications=publickey");

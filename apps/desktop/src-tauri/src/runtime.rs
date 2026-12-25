@@ -34,12 +34,15 @@ enum RuntimePhase<F> {
         cancelled: Arc<AtomicBool>,
     },
     Running {
+        generation: u64,
         forward: Option<F>,
         since: Instant,
         started_at_ms: u64,
         channel_warning: Option<String>,
     },
-    Stopping,
+    Stopping {
+        generation: u64,
+    },
     Reconnecting {
         due: Instant,
         reason: String,
@@ -80,7 +83,7 @@ impl<F> RuntimeStore<F> {
             }
             if !matches!(
                 entry.phase,
-                RuntimePhase::Running { .. } | RuntimePhase::Stopping
+                RuntimePhase::Running { .. } | RuntimePhase::Stopping { .. }
             ) {
                 entry.phase = RuntimePhase::Stopped(None);
                 entry.attempt = 0;
@@ -123,7 +126,7 @@ impl<F> RuntimeStore<F> {
                 entry.phase,
                 RuntimePhase::Starting { .. }
                     | RuntimePhase::Running { .. }
-                    | RuntimePhase::Stopping
+                    | RuntimePhase::Stopping { .. }
             )
         {
             return None;
@@ -155,6 +158,7 @@ impl<F> RuntimeStore<F> {
             && matches!(&entry.phase, RuntimePhase::Starting { generation, .. } if *generation == ticket.generation)
         {
             entry.phase = RuntimePhase::Running {
+                generation: ticket.generation,
                 forward: Some(forward),
                 since: now,
                 started_at_ms: now_unix_ms(),
@@ -231,9 +235,13 @@ impl<F> RuntimeStore<F> {
         }
     }
 
-    pub(crate) fn take_forward(&mut self, id: &str) -> Option<F> {
+    pub(crate) fn take_forward(&mut self, id: &str) -> Option<(u64, F)> {
         match self.entries.get_mut(id).map(|entry| &mut entry.phase) {
-            Some(RuntimePhase::Running { forward, .. }) => forward.take(),
+            Some(RuntimePhase::Running {
+                generation,
+                forward,
+                ..
+            }) => forward.take().map(|item| (*generation, item)),
             _ => None,
         }
     }
@@ -258,23 +266,11 @@ impl<F> RuntimeStore<F> {
         self.entries.keys().cloned().collect()
     }
 
-    #[cfg(test)]
-    pub(crate) fn finish_probe(
-        &mut self,
-        id: &str,
-        forward: F,
-        result: Result<bool, String>,
-        reason: String,
-        reconnect: bool,
-        now: Instant,
-    ) -> Option<F> {
-        self.finish_probe_with_warning(id, forward, result, reason, None, reconnect, now)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finish_probe_with_warning(
         &mut self,
         id: &str,
+        generation: u64,
         forward: F,
         result: Result<bool, String>,
         reason: String,
@@ -285,25 +281,27 @@ impl<F> RuntimeStore<F> {
         let Some(entry) = self.entries.get_mut(id) else {
             return Some(forward);
         };
-        if !entry.desired {
-            entry.phase = RuntimePhase::Stopped(None);
+        let RuntimePhase::Running {
+            generation: active_gen,
+            forward: None,
+            since,
+            started_at_ms,
+            ..
+        } = entry.phase
+        else {
+            return Some(forward);
+        };
+        if active_gen != generation || !entry.desired {
             return Some(forward);
         }
         match result {
             Ok(true) => {
-                let (since, started_at_ms) = match entry.phase {
-                    RuntimePhase::Running {
-                        since,
-                        started_at_ms,
-                        ..
-                    } => (since, started_at_ms),
-                    _ => (now, now_unix_ms()),
-                };
                 if now.saturating_duration_since(since) >= STABLE_CONNECTION_WINDOW {
                     entry.attempt = 0;
                     entry.reconnect_count = 0;
                 }
                 entry.phase = RuntimePhase::Running {
+                    generation: active_gen,
                     forward: Some(forward),
                     since,
                     started_at_ms,
@@ -334,35 +332,39 @@ impl<F> RuntimeStore<F> {
             .collect()
     }
 
-    pub(crate) fn cancel(&mut self, id: &str) -> Option<F> {
+    pub(crate) fn cancel(&mut self, id: &str) -> (Option<u64>, Option<F>) {
         self.set_desired(id, false);
-        let forward = self.take_forward(id);
+        let taken = self.take_forward(id);
+        let mut stop_gen = None;
         if let Some(entry) = self.entries.get_mut(id) {
-            entry.phase = if forward.is_some() {
-                RuntimePhase::Stopping
-            } else {
-                RuntimePhase::Stopped(None)
-            };
+            if let Some((gen_id, _)) = &taken {
+                stop_gen = Some(*gen_id);
+                entry.phase = RuntimePhase::Stopping {
+                    generation: *gen_id,
+                };
+            } else if !matches!(entry.phase, RuntimePhase::Stopping { .. }) {
+                entry.phase = RuntimePhase::Stopped(None);
+            }
         }
-        forward
+        (stop_gen, taken.map(|(_, forward)| forward))
     }
 
-    pub(crate) fn finish_stop(&mut self, id: &str, error: Option<String>) {
-        let entry = self
-            .entries
-            .entry(id.into())
-            .or_insert_with(|| RuntimeEntry {
-                desired: false,
-                attempt: 0,
-                reconnect_count: 0,
-                open_on_ready: false,
-                phase: RuntimePhase::Stopped(None),
-            });
-        entry.desired = false;
-        entry.attempt = 0;
-        entry.reconnect_count = 0;
-        entry.open_on_ready = false;
-        entry.phase = RuntimePhase::Stopped(error);
+    pub(crate) fn finish_stop(&mut self, id: &str, generation: Option<u64>, error: Option<String>) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            if let Some(stop_gen) = generation {
+                if !matches!(entry.phase, RuntimePhase::Stopping { generation: current } if current == stop_gen)
+                {
+                    return;
+                }
+            } else if !matches!(entry.phase, RuntimePhase::Stopped(_)) {
+                return;
+            }
+            entry.desired = false;
+            entry.attempt = 0;
+            entry.reconnect_count = 0;
+            entry.open_on_ready = false;
+            entry.phase = RuntimePhase::Stopped(error);
+        }
     }
 
     pub(crate) fn status(&self, id: &str) -> Option<TunnelStatus> {
@@ -377,7 +379,7 @@ impl<F> RuntimeStore<F> {
                 entry.reconnect_count,
                 channel_warning.clone(),
             ),
-            RuntimePhase::Stopping => status("stopping", None, None),
+            RuntimePhase::Stopping { .. } => status("stopping", None, None),
             RuntimePhase::Reconnecting { due, reason, alert } => status(
                 "reconnecting",
                 Some(retry_message(reason, *due)),
@@ -405,7 +407,7 @@ impl<F> RuntimeStore<F> {
                 entry.phase,
                 RuntimePhase::Starting { .. }
                     | RuntimePhase::Running { .. }
-                    | RuntimePhase::Stopping
+                    | RuntimePhase::Stopping { .. }
                     | RuntimePhase::Reconnecting { .. }
             )
         })
@@ -453,7 +455,7 @@ impl<F> RuntimeStore<F> {
                 entry.phase,
                 RuntimePhase::Starting { .. }
                     | RuntimePhase::Running { .. }
-                    | RuntimePhase::Stopping
+                    | RuntimePhase::Stopping { .. }
             )
         });
     }
