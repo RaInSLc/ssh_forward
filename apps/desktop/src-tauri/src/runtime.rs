@@ -10,9 +10,10 @@ use std::{
 const STABLE_CONNECTION_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(crate) use crate::runtime_support::{
-    AppState, ForwardControl, StartTicket, SupervisorHealth, TunnelStatus, cleanup_forwards,
-    describe_exit, now_unix_ms, retry_message, running_status, status, statuses_by_name,
-    stop_all_forwards, wait_until_ready,
+    AppState, ForwardControl, StartTicket, StopSignal, SupervisorHealth, TunnelStatus,
+    cleanup_forwards, describe_exit, new_stop_signal, notify_stop_signal, now_unix_ms,
+    retry_message, running_status, status, statuses_by_name, stop_all_forwards, wait_stop_signal,
+    wait_until_ready,
 };
 
 pub(crate) struct RuntimeStore<F> {
@@ -42,6 +43,7 @@ enum RuntimePhase<F> {
     },
     Stopping {
         generation: u64,
+        done: StopSignal,
     },
     Reconnecting {
         due: Instant,
@@ -187,7 +189,14 @@ impl<F> RuntimeStore<F> {
         {
             return;
         }
-        schedule_or_error(id, entry, error, reconnect, now);
+        schedule_or_error(
+            id,
+            entry,
+            error,
+            reconnect,
+            crate::retry::ErrorStage::Startup,
+            now,
+        );
     }
 
     pub(crate) fn cancel_start(&mut self, id: &str, ticket: &StartTicket) {
@@ -231,7 +240,14 @@ impl<F> RuntimeStore<F> {
             entry.phase,
             RuntimePhase::Stopped(_) | RuntimePhase::Reconnecting { .. }
         ) {
-            schedule_or_error(id, entry, error, reconnect, now);
+            schedule_or_error(
+                id,
+                entry,
+                error,
+                reconnect,
+                crate::retry::ErrorStage::Startup,
+                now,
+            );
         }
     }
 
@@ -310,11 +326,25 @@ impl<F> RuntimeStore<F> {
                 None
             }
             Ok(false) => {
-                schedule_or_error(id, entry, reason, reconnect, now);
+                schedule_or_error(
+                    id,
+                    entry,
+                    reason,
+                    reconnect,
+                    crate::retry::ErrorStage::Running,
+                    now,
+                );
                 None
             }
             Err(error) => {
-                schedule_or_error(id, entry, error, reconnect, now);
+                schedule_or_error(
+                    id,
+                    entry,
+                    error,
+                    reconnect,
+                    crate::retry::ErrorStage::Running,
+                    now,
+                );
                 Some(forward)
             }
         }
@@ -332,164 +362,71 @@ impl<F> RuntimeStore<F> {
             .collect()
     }
 
-    pub(crate) fn cancel(&mut self, id: &str) -> (Option<u64>, Option<F>) {
+    pub(crate) fn cancel(&mut self, id: &str) -> (Option<u64>, Option<F>, Option<StopSignal>) {
         self.set_desired(id, false);
         let taken = self.take_forward(id);
-        let mut stop_gen = None;
-        if let Some(entry) = self.entries.get_mut(id) {
-            if let Some((gen_id, _)) = &taken {
-                stop_gen = Some(*gen_id);
+        let Some(entry) = self.entries.get_mut(id) else {
+            return (None, None, None);
+        };
+        if let Some((gen_id, forward)) = taken {
+            entry.phase = RuntimePhase::Stopping {
+                generation: gen_id,
+                done: new_stop_signal(),
+            };
+            return (Some(gen_id), Some(forward), None);
+        }
+        match &entry.phase {
+            RuntimePhase::Running {
+                generation,
+                forward: None,
+                ..
+            } => {
+                let (gen_id, signal) = (*generation, new_stop_signal());
                 entry.phase = RuntimePhase::Stopping {
-                    generation: *gen_id,
+                    generation: gen_id,
+                    done: Arc::clone(&signal),
                 };
-            } else if !matches!(entry.phase, RuntimePhase::Stopping { .. }) {
+                (Some(gen_id), None, Some(signal))
+            }
+            RuntimePhase::Stopping { generation, done } => {
+                (Some(*generation), None, Some(Arc::clone(done)))
+            }
+            _ => {
                 entry.phase = RuntimePhase::Stopped(None);
+                (None, None, None)
             }
         }
-        (stop_gen, taken.map(|(_, forward)| forward))
     }
 
     pub(crate) fn finish_stop(&mut self, id: &str, generation: Option<u64>, error: Option<String>) {
-        if let Some(entry) = self.entries.get_mut(id) {
-            if let Some(stop_gen) = generation {
-                if !matches!(entry.phase, RuntimePhase::Stopping { generation: current } if current == stop_gen)
-                {
-                    return;
-                }
-            } else if !matches!(entry.phase, RuntimePhase::Stopped(_)) {
-                return;
-            }
-            entry.desired = false;
-            entry.attempt = 0;
-            entry.reconnect_count = 0;
-            entry.open_on_ready = false;
-            entry.phase = RuntimePhase::Stopped(error);
+        let Some(entry) = self.entries.get_mut(id) else {
+            return;
+        };
+        let signal = match (&entry.phase, generation) {
+            (
+                RuntimePhase::Stopping {
+                    generation: cur,
+                    done,
+                },
+                Some(stop_gen),
+            ) if *cur == stop_gen => Some(Arc::clone(done)),
+            (RuntimePhase::Stopped(_), None) => None,
+            _ => return,
+        };
+        entry.desired = false;
+        entry.attempt = 0;
+        entry.reconnect_count = 0;
+        entry.open_on_ready = false;
+        entry.phase = RuntimePhase::Stopped(error);
+        if let Some(signal) = signal {
+            notify_stop_signal(&signal);
         }
-    }
-
-    pub(crate) fn status(&self, id: &str) -> Option<TunnelStatus> {
-        self.entries.get(id).map(|entry| match &entry.phase {
-            RuntimePhase::Starting { .. } => status("starting", None, None),
-            RuntimePhase::Running {
-                started_at_ms,
-                channel_warning,
-                ..
-            } => running_status(
-                *started_at_ms,
-                entry.reconnect_count,
-                channel_warning.clone(),
-            ),
-            RuntimePhase::Stopping { .. } => status("stopping", None, None),
-            RuntimePhase::Reconnecting { due, reason, alert } => status(
-                "reconnecting",
-                Some(retry_message(reason, *due)),
-                Some(alert.as_str().into()),
-            ),
-            RuntimePhase::Paused {
-                reason,
-                attempt,
-                alert,
-            } => status(
-                "paused",
-                Some(format!(
-                    "自动重连已暂停：连续失败 {attempt} 次。\n{reason}\n请手动重试。"
-                )),
-                Some(alert.as_str().into()),
-            ),
-            RuntimePhase::Stopped(message) => status("stopped", message.clone(), None),
-            RuntimePhase::Error(message) => status("error", Some(message.clone()), None),
-        })
-    }
-
-    pub(crate) fn is_active(&self, id: &str) -> bool {
-        self.entries.get(id).is_some_and(|entry| {
-            matches!(
-                entry.phase,
-                RuntimePhase::Starting { .. }
-                    | RuntimePhase::Running { .. }
-                    | RuntimePhase::Stopping { .. }
-                    | RuntimePhase::Reconnecting { .. }
-            )
-        })
-    }
-    pub(crate) fn has_active(&self) -> bool {
-        self.entries.keys().any(|id| self.is_active(id))
-    }
-    pub(crate) fn running(&self, id: &str) -> Option<&F> {
-        match self.entries.get(id).map(|entry| &entry.phase) {
-            Some(RuntimePhase::Running {
-                forward: Some(value),
-                ..
-            }) => Some(value),
-            _ => None,
-        }
-    }
-    pub(crate) fn drain_running(&mut self) -> Vec<F> {
-        self.entries
-            .drain()
-            .filter_map(|(_, entry)| match entry.phase {
-                RuntimePhase::Running {
-                    forward: Some(forward),
-                    ..
-                } => Some(forward),
-                RuntimePhase::Starting { cancelled, .. } => {
-                    cancelled.store(true, Ordering::Release);
-                    None
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    pub(crate) fn cancel_starting(&mut self) {
-        for entry in self.entries.values_mut() {
-            if let RuntimePhase::Starting { cancelled, .. } = &entry.phase {
-                cancelled.store(true, Ordering::Release);
-            }
-        }
-    }
-
-    pub(crate) fn clear_inactive(&mut self) {
-        self.entries.retain(|_, entry| {
-            matches!(
-                entry.phase,
-                RuntimePhase::Starting { .. }
-                    | RuntimePhase::Running { .. }
-                    | RuntimePhase::Stopping { .. }
-            )
-        });
     }
 }
 
-fn schedule_or_error<F>(
-    id: &str,
-    entry: &mut RuntimeEntry<F>,
-    error: String,
-    reconnect: bool,
-    now: Instant,
-) {
-    if entry.desired && reconnect {
-        entry.attempt = entry.attempt.saturating_add(1);
-        let permanent = crate::retry::classify_error(&error) == crate::retry::ErrorClass::Permanent;
-        let alert = crate::retry::alert_kind(&error);
-        if permanent || entry.attempt >= crate::retry::MAX_CONSECUTIVE_FAILURES {
-            entry.phase = RuntimePhase::Paused {
-                reason: error,
-                attempt: entry.attempt,
-                alert,
-            };
-        } else {
-            entry.reconnect_count = entry.reconnect_count.saturating_add(1);
-            entry.phase = RuntimePhase::Reconnecting {
-                due: now + crate::retry::retry_delay(id, entry.attempt),
-                reason: error,
-                alert,
-            };
-        }
-    } else {
-        entry.phase = RuntimePhase::Error(error);
-    }
-}
+#[path = "runtime_queries.rs"]
+mod queries;
+use queries::schedule_or_error;
 
 #[cfg(test)]
 #[path = "runtime_tests.rs"]

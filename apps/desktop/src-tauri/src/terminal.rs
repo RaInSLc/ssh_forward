@@ -13,6 +13,7 @@ use crate::runtime::AppState;
 ///   内部跳板代理）直接以独立控制台拉起 `ssh`，全程不向命令行或磁盘暴露明文密码，
 ///   跳板机与目标机的交互式口令提示在终端窗口内完成。
 /// - 非密码直连主机：优先拉起 Windows Terminal（`wt.exe`），不存在时回退系统控制台。
+/// - 跳板机内层 SSH 仍带 `BatchMode=yes`；若跳板机使用带口令私钥，请先将密钥加载到系统 ssh-agent。
 #[tauri::command]
 pub(crate) async fn open_host_terminal(
     name: String,

@@ -41,7 +41,7 @@ impl OpenSshForward {
         check_local_port(spec.tunnel)?;
         let diagnostics = Arc::new(Mutex::new(Diagnostics::new(spec.log_path)));
         if let Ok(mut diagnostics) = diagnostics.lock() {
-            diagnostics.expect_remote_forward(spec.tunnel);
+            diagnostics.expect_forward(spec.tunnel);
             diagnostics.record(&format!(
                 "--- start tunnel={} type={:?} target={}@{}:{} ---",
                 spec.tunnel.name,
@@ -114,6 +114,12 @@ impl OpenSshForward {
         }
         self.exit_status = self.child.try_wait().map_err(SshError::Start)?;
         Ok(self.exit_status.is_none())
+    }
+
+    pub fn local_forward_confirmed(&self) -> bool {
+        self.diagnostics
+            .lock()
+            .is_ok_and(|diagnostics| diagnostics.local_forward_confirmed())
     }
 
     pub fn remote_forward_confirmed(&self) -> bool {

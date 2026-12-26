@@ -22,4 +22,16 @@ describe("listen address conflict detection", () => {
     expect(listenAddressesConflict("[::]", "192.168.1.20")).toBe(false);
     expect(listenAddressesConflict("192.168.1.20", "192.168.1.21")).toBe(false);
   });
+
+  it("normalizes compressed and expanded IPv6 forms as equivalent", () => {
+    expect(listenAddressesConflict("2001:db8::1", "2001:0db8:0:0:0:0:0:1")).toBe(true);
+    expect(listenAddressesConflict("[2001:db8::1]", "2001:0DB8:0000:0000:0000:0000:0000:0001")).toBe(true);
+    expect(listenAddressesConflict("2001:db8::1", "2001:db8::2")).toBe(false);
+  });
+
+  it("recognizes expanded all-zero IPv6 as the wildcard ::", () => {
+    expect(listenAddressesConflict("0:0:0:0:0:0:0:0", "::")).toBe(true);
+    expect(listenAddressesConflict("0:0:0:0:0:0:0:0", "[fe80::1]")).toBe(true);
+    expect(listenAddressesConflict("[0:0:0:0:0:0:0:0]", "192.168.1.20")).toBe(false);
+  });
 });

@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.42] - 2026-12-26
+
+### Fixed
+- **P1① 本地/动态转发就绪归属校验**：OpenSSH 转发进程统一启用 `-v` 并在 `Diagnostics` 中核对 `Local forwarding listening on ... port <port>.` 监听确认行，结合端口绑定检查确保监听者归属当前 SSH 子进程，避免启动握手期间端口被其它进程抢占时误判就绪或误触发自动打开浏览器。
+- **P1② 巡检借走句柄期间停止同步等待**：`RuntimePhase::Stopping` 引入共享完成信号 `StopSignal`，当 `supervisor::probe_running` 持有转发句柄期间触发单条或全部停止时，保持 `stopping` 并在锁外等待巡检归还并关闭进程树后再返回 `stopped`，杜绝提前报停但旧端口仍转发流量的窗口。
+- **P1③ 首次配置读取失败期间停止全部撤销自动启动**：新增 `auto_start_cancelled_epoch` 并为待发队列记录 `stop_epoch`，在首次配置损坏期间点击「停止全部」后，配置恢复不再自动复活旧周期的自动启动任务（切换新配置或手动启动不受影响）。
+- **P1④ 配置文件消失保活与防空覆盖**：新增 `config_seen_on_disk` 与 `last_known_config` 缓存，既有配置文件移走或暂时消失时不再静默退化为 0 条空配置、拒绝 `save_settings` 空覆盖写入，并允许通过隧道 ID 或最近缓存继续停止单条活动转发。
+- **P1⑤ 按稳定 ID 与配置修订号精准寻址启停**：`Snapshot` 暴露 `configGeneration`，前后端 `start_tunnel` / `stop_tunnel` 透传稳定 `id` 与 `expectedGeneration`，手动启动遇到配置代次过期返回明确错误而不再静默返回成功。
+- **P1⑥ 区分启动期与运行期错误分类**：运行期已建立连接后的普通断线不再因 stderr 尾部残留历史单次业务通道拒绝（`administratively prohibited`）而被误判为永久故障暂停重连；启动建连阶段及明确认证/换钥错误仍保持立即暂停。
+- **CI 阻断与 P2 细节收尾**：修复 `supervisor.rs` 的 `clippy::unnecessary_map_or` 及 `validation_tests.rs` `unused_mut` 警告；前后端统一 IPv6 缩写/展开与全零 `::` 等价冲突判定；桌面快照裁剪 `encrypted_password`/`credential_id` 凭据字段；前端慢轮询拆分成功/失败跳过计数防止交替饿死；对齐 `terminal.rs` 跳板内层 `BatchMode` 注释。
+
 ## [0.1.41] - 2026-12-25
 
 ### Fixed

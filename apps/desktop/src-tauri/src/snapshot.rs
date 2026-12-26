@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf, sync::atomic::Ordering};
 
 use serde::Serialize;
 use ssh_forward_config::{Config, load};
@@ -23,15 +23,64 @@ pub(crate) struct Snapshot {
     supervisor: SupervisorHealth,
     scheduler: supervisor::SchedulerStatus,
     stop_epoch: u64,
+    config_generation: u64,
+}
+
+/// 读取当前激活路径的配置，防止既有配置文件消失时静默退化为空配置。
+pub(crate) fn load_active_config(state: &AppState) -> Result<(PathBuf, Config, u64), String> {
+    let path_guard = state.config_path.lock().map_err(|_| "配置路径锁不可用")?;
+    let generation = state.config_generation.load(Ordering::Acquire);
+    let path = path_guard.clone();
+    drop(path_guard);
+    if !path.exists() && state.config_seen_on_disk.load(Ordering::Acquire) {
+        return Err(format!(
+            "配置文件已丢失或被移走：{}（请恢复原文件或切换配置路径）",
+            path.display()
+        ));
+    }
+    let config = load(&path).map_err(|error| error.to_string())?;
+    if path.exists() {
+        state.config_seen_on_disk.store(true, Ordering::Release);
+    }
+    if let Ok(mut cached) = state.last_known_config.lock() {
+        *cached = Some(config.clone());
+    }
+    Ok((path, config, generation))
+}
+
+/// 按名称从磁盘或最近缓存解析隧道 ID（允许在配置文件暂时损坏/消失时仍能停止单项）。
+pub(crate) fn resolve_tunnel_id_for_stop(
+    state: &AppState,
+    id: Option<&str>,
+    name: &str,
+) -> Result<String, String> {
+    if let Some(id) = id.map(str::trim).filter(|value| !value.is_empty()) {
+        return Ok(id.to_owned());
+    }
+    if let Ok((_, config, _)) = load_active_config(state)
+        && let Some(tunnel) = config.tunnels.iter().find(|item| item.name == name)
+    {
+        return Ok(tunnel.id.clone());
+    }
+    if let Ok(cached) = state.last_known_config.lock()
+        && let Some(config) = cached.as_ref()
+        && let Some(tunnel) = config.tunnels.iter().find(|item| item.name == name)
+    {
+        return Ok(tunnel.id.clone());
+    }
+    Err(format!("未找到 Tunnel '{name}'"))
+}
+
+fn redact_snapshot_config(mut config: Config) -> Config {
+    for host in &mut config.hosts {
+        host.auth.encrypted_password = None;
+        host.auth.credential_id = None;
+    }
+    config
 }
 
 pub(crate) fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
-    let path = state
-        .config_path
-        .lock()
-        .map_err(|_| "配置路径锁不可用")?
-        .clone();
-    let config = load(&path).map_err(|error| error.to_string())?;
+    let (path, config, config_generation) = load_active_config(state)?;
     let statuses = state
         .runtime
         .lock()
@@ -43,17 +92,18 @@ pub(crate) fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
         .map_err(|_| "Supervisor 状态锁不可用")?
         .clone();
     let scheduler = supervisor::scheduler_status(state);
-    let stop_epoch = state.stop_epoch.load(std::sync::atomic::Ordering::Acquire);
+    let stop_epoch = state.stop_epoch.load(Ordering::Acquire);
     Ok(Snapshot {
         path: path.display().to_string(),
         version: env!("CARGO_PKG_VERSION").into(),
         platform: platform_name().into(),
         supports_password_auth: cfg!(windows),
         known_hosts_path: known_hosts_path(&path).display().to_string(),
-        config,
+        config: redact_snapshot_config(config),
         statuses,
         supervisor,
         scheduler,
         stop_epoch,
+        config_generation,
     })
 }

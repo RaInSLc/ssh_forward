@@ -291,6 +291,25 @@ fn remote_forward_reports_success_only_for_the_requested_binding() {
 }
 
 #[test]
+fn local_forward_confirmation_matches_only_expected_port() {
+    let host = sample_host();
+    let tunnel = sample_tunnel(&host.id);
+    let mut diagnostics = crate::logging::Diagnostics::new(None);
+    diagnostics.expect_forward(&tunnel);
+    for line in [
+        "debug1: Local forwarding listening on 127.0.0.1 port 18081.",
+        "debug1: Local forwarding listening on 127.0.0.1 port 180800.",
+        "Local forwarding listening on 127.0.0.1 port 18080.",
+        "debug1: Local forwarding listening on 127.0.0.1 port 18080. extra",
+    ] {
+        diagnostics.record(line);
+        assert!(!diagnostics.local_forward_confirmed());
+    }
+    diagnostics.record("debug1: Local forwarding listening on 127.0.0.1 port 18080.");
+    assert!(diagnostics.local_forward_confirmed());
+}
+
+#[test]
 fn interactive_ssh_arguments_omit_batch_and_forwarding_and_never_leak_passwords() {
     let settings = Settings::default();
     let mut jump = sample_host();

@@ -91,7 +91,6 @@ export function useBatchActions(
         const pending = [...queue];
         const activeNames: string[] = [];
         const activeByHost = new Map<string, number>();
-        const stopEpoch = latest.stopEpoch;
         const hostKeysOf = (tunnel: Tunnel) => tunnelHostKeys(tunnel, latest.config.hosts);
         const canDispatch = (tunnel: Tunnel) => hostKeysOf(tunnel)
           .every((key) => (activeByHost.get(key) ?? 0) < MAX_HOST_CONCURRENCY);
@@ -122,8 +121,8 @@ export function useBatchActions(
               syncInFlight();
 
               const payload = command === "start_tunnel"
-                ? { name: tunnel.name, ...(stopEpoch !== undefined ? { expectedStopEpoch: stopEpoch } : {}) }
-                : { name: tunnel.name };
+                ? { id: tunnel.id, name: tunnel.name, expectedStopEpoch: latest.stopEpoch, expectedGeneration: latest.configGeneration }
+                : { id: tunnel.id, name: tunnel.name };
               void invoke(command, payload)
                 .then(() => {
                   succeeded += 1;

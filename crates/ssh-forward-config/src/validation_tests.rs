@@ -171,6 +171,65 @@ fn accepts_any_valid_bind_ip_and_localhost() {
 }
 
 #[test]
+fn ipv6_address_forms_conflict_when_canonically_equivalent() {
+    assert!(listen_addresses_conflict(
+        "2001:db8::1",
+        "2001:0db8:0:0:0:0:0:1"
+    ));
+    assert!(listen_addresses_conflict("0:0:0:0:0:0:0:0", "::1"));
+
+    let target = host("11111111-1111-1111-1111-111111111111", "target");
+    let base = Tunnel {
+        id: "22222222-2222-2222-2222-222222222222".into(),
+        name: "short".into(),
+        host_id: target.id.clone(),
+        kind: TunnelType::Dynamic,
+        local: Endpoint {
+            host: "2001:db8::1".into(),
+            port: 18080,
+        },
+        remote: None,
+        gateway_ports: false,
+        custom_options: Vec::new(),
+        auto_start: false,
+        auto_reconnect: true,
+        auto_open_browser: false,
+        browser_path: None,
+        enabled: true,
+    };
+    let expanded = Tunnel {
+        id: "33333333-3333-3333-3333-333333333333".into(),
+        name: "expanded".into(),
+        local: Endpoint {
+            host: "2001:0db8:0:0:0:0:0:1".into(),
+            ..base.local.clone()
+        },
+        ..base.clone()
+    };
+    assert!(validate(&config(vec![target.clone()], vec![base.clone(), expanded])).is_err());
+
+    let unspecified = Tunnel {
+        id: "44444444-4444-4444-4444-444444444444".into(),
+        name: "unspecified".into(),
+        local: Endpoint {
+            host: "0:0:0:0:0:0:0:0".into(),
+            port: 18081,
+        },
+        ..base.clone()
+    };
+    let loopback = Tunnel {
+        id: "55555555-5555-5555-5555-555555555555".into(),
+        name: "loopback".into(),
+        local: Endpoint {
+            host: "::1".into(),
+            port: 18081,
+        },
+        ..base
+    };
+    assert!(validate(&config(vec![target], vec![unspecified, loopback])).is_err());
+}
+
+#[test]
 fn wildcard_listen_addresses_conflict_with_same_family_addresses() {
     assert!(listen_addresses_conflict("0.0.0.0", "192.168.1.20"));
     assert!(listen_addresses_conflict("192.168.1.20", "0.0.0.0"));
@@ -264,7 +323,7 @@ fn rejects_enabled_local_and_dynamic_tunnels_sharing_listen_port() {
         browser_path: None,
         enabled: true,
     };
-    let mut dynamic = Tunnel {
+    let dynamic = Tunnel {
         id: "33333333-3333-3333-3333-333333333333".into(),
         name: "dynamic".into(),
         host_id: target.id.clone(),

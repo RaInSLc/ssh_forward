@@ -4,12 +4,44 @@ use std::{
     net::{TcpListener, ToSocketAddrs},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+pub(crate) type StopSignal = Arc<(Mutex<bool>, Condvar)>;
+pub(crate) type PendingStart = (String, crate::orchestration::StartSource, u64, u64);
+
+pub(crate) fn new_stop_signal() -> StopSignal {
+    Arc::new((Mutex::new(false), Condvar::new()))
+}
+
+pub(crate) fn notify_stop_signal(signal: &StopSignal) {
+    if let Ok(mut done) = signal.0.lock() {
+        *done = true;
+        signal.1.notify_all();
+    }
+}
+
+pub(crate) fn wait_stop_signal(signal: &StopSignal, timeout: Duration) -> bool {
+    let Ok(mut done) = signal.0.lock() else {
+        return false;
+    };
+    let deadline = Instant::now() + timeout;
+    while !*done {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        let Ok((guard, _)) = signal.1.wait_timeout(done, remaining) else {
+            return false;
+        };
+        done = guard;
+    }
+    true
+}
 
 use serde::Serialize;
 use ssh_forward_config::{Config, Tunnel, TunnelType};
@@ -36,13 +68,18 @@ pub(crate) struct AppState {
     pub(crate) shutdown: Arc<AtomicBool>,
     pub(crate) supervisor: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
     pub(crate) start_workers: Arc<Mutex<Vec<thread::JoinHandle<()>>>>,
-    pub(crate) pending_starts:
-        Arc<Mutex<VecDeque<(String, crate::orchestration::StartSource, u64)>>>,
+    pub(crate) pending_starts: Arc<Mutex<VecDeque<PendingStart>>>,
     pub(crate) config_generation: Arc<AtomicU64>,
     pub(crate) auto_start_epoch: Arc<AtomicU64>,
+    /// 记录已被“停止全部”撤销自动启动资格的 auto_start_epoch，防止配置恢复后自动复活。
+    pub(crate) auto_start_cancelled_epoch: Arc<AtomicU64>,
     /// 每次“停止全部”递增，阻止已经开始但尚未提交的启动跨越停止操作。
     pub(crate) stop_epoch: Arc<AtomicU64>,
     pub(crate) supervisor_health: Arc<Mutex<SupervisorHealth>>,
+    /// 最近一次成功读取的配置缓存（不含运行态），用于配置盘暂时损坏或消失时按 ID/名称停止活动隧道。
+    pub(crate) last_known_config: Arc<Mutex<Option<Config>>>,
+    /// 当前路径是否已在磁盘上存在过，避免既有文件移走后静默退化为空配置。
+    pub(crate) config_seen_on_disk: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Serialize, Debug, PartialEq, Eq)]
@@ -69,6 +106,9 @@ pub(crate) trait ForwardControl {
     fn running(&mut self) -> Result<bool, String>;
     fn stop_forward(&mut self) -> Result<(), String>;
     fn exit_stderr_tail(&mut self) -> Vec<String>;
+    fn local_forward_confirmed(&self) -> bool {
+        true
+    }
     fn remote_forward_confirmed(&self) -> bool;
     fn channel_warning(&self) -> Option<String> {
         None
@@ -84,6 +124,9 @@ impl ForwardControl for OpenSshForward {
     }
     fn exit_stderr_tail(&mut self) -> Vec<String> {
         self.exit_stderr_tail()
+    }
+    fn local_forward_confirmed(&self) -> bool {
+        OpenSshForward::local_forward_confirmed(self)
     }
     fn remote_forward_confirmed(&self) -> bool {
         OpenSshForward::remote_forward_confirmed(self)
@@ -156,12 +199,14 @@ pub(crate) fn wait_until_ready<F: ForwardControl>(
                 }
             }
             _ => {
-                if is_port_bound(&tunnel.local.host, tunnel.local.port) {
+                if forward.local_forward_confirmed()
+                    && is_port_bound(&tunnel.local.host, tunnel.local.port)
+                {
                     return Ok(());
                 }
                 if Instant::now() >= deadline {
                     return Err(format!(
-                        "OpenSSH 未在就绪窗口内监听 {}:{}",
+                        "OpenSSH 未在就绪窗口内确认监听 {}:{}",
                         tunnel.local.host, tunnel.local.port
                     ));
                 }
@@ -268,22 +313,34 @@ pub(crate) fn running_status(
 /// 供托盘“停止全部转发”和窗口销毁使用；`cleanup_forwards` 在应用真正退出时调用它。
 pub(crate) fn stop_all_forwards(state: &AppState) {
     state.stop_epoch.fetch_add(1, Ordering::AcqRel);
+    state.auto_start_cancelled_epoch.store(
+        state.auto_start_epoch.load(Ordering::Acquire),
+        Ordering::Release,
+    );
     crate::supervisor::clear_pending(state);
     let ids = match state.runtime.lock() {
         Ok(runtime) => runtime.all_ids(),
         Err(poisoned) => poisoned.into_inner().all_ids(),
     };
+    let mut wait_signals = Vec::new();
     for id in ids {
-        let (stop_gen, forward) = match state.runtime.lock() {
+        let (stop_gen, forward, signal) = match state.runtime.lock() {
             Ok(mut runtime) => runtime.cancel(&id),
             Err(poisoned) => poisoned.into_inner().cancel(&id),
         };
+        if let Some(signal) = signal {
+            wait_signals.push(signal);
+            continue;
+        }
         let error = forward
             .map(|mut forward| forward.stop_forward().err())
             .unwrap_or(None);
         if let Ok(mut runtime) = state.runtime.lock() {
             runtime.finish_stop(&id, stop_gen, error);
         }
+    }
+    for signal in wait_signals {
+        let _ = wait_stop_signal(&signal, Duration::from_secs(5));
     }
 }
 

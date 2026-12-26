@@ -15,7 +15,12 @@ pub fn check_local_port(tunnel: &Tunnel) -> Result<(), SshError> {
 }
 
 pub(crate) fn forward_arguments(tunnel: &Tunnel) -> Vec<String> {
-    let mut arguments = vec!["-N".into(), "-o".into(), "ExitOnForwardFailure=yes".into()];
+    let mut arguments = vec![
+        "-v".into(),
+        "-N".into(),
+        "-o".into(),
+        "ExitOnForwardFailure=yes".into(),
+    ];
     if tunnel.gateway_ports {
         arguments.push("-g".into());
     }
@@ -31,7 +36,7 @@ pub(crate) fn forward_arguments(tunnel: &Tunnel) -> Vec<String> {
         TunnelType::Remote => {
             if let Some(remote) = &tunnel.remote {
                 let target = endpoint(&remote.host, remote.port);
-                arguments.extend(["-v".into(), "-R".into(), format!("{target}:{local}")]);
+                arguments.extend(["-R".into(), format!("{target}:{local}")]);
             }
         }
     }

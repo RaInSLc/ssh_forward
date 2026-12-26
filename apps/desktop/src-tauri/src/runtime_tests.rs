@@ -155,8 +155,9 @@ fn running_tunnel_is_stopping_until_process_termination_finishes() {
     store
         .commit_start("id", &ticket, fake(), Instant::now())
         .unwrap();
-    let (stop_gen, forward) = store.cancel("id");
+    let (stop_gen, forward, signal) = store.cancel("id");
     let forward = forward.unwrap();
+    assert!(signal.is_none());
     assert_eq!(store.status("id").unwrap().state, "stopping");
     assert!(store.is_active("id"));
     assert!(store.begin_start("id", true, false).is_none());
@@ -428,8 +429,10 @@ fn stale_probe_and_stale_stop_never_overwrite_newer_generation() {
     let t1 = started(&mut store, "id");
     store.commit_start("id", &t1, fake(), now).unwrap();
     let (gen1, fwd1) = store.take_forward("id").unwrap();
-    let (stop_gen1, taken_on_stop) = store.cancel("id");
+    let (stop_gen1, taken_on_stop, signal) = store.cancel("id");
     assert!(taken_on_stop.is_none());
+    assert!(signal.is_some());
+    store.finish_stop("id", stop_gen1, None);
     let t2 = store.begin_start("id", true, false).unwrap();
     assert!(
         store
@@ -444,4 +447,52 @@ fn stale_probe_and_stale_stop_never_overwrite_newer_generation() {
     store.finish_stop("id", stop_gen1, None);
     assert_eq!(store.status("id").unwrap().state, "running");
     assert!(store.running("id").is_some());
+}
+
+#[test]
+fn stop_waits_when_probe_holds_forward() {
+    let mut store = RuntimeStore::<FakeForward>::new();
+    let ticket = started(&mut store, "id");
+    let now = Instant::now();
+    store.commit_start("id", &ticket, fake(), now).unwrap();
+    let (generation, forward) = store.take_forward("id").unwrap();
+    let (stop_gen, _, signal) = store.cancel("id");
+    let signal = signal.expect("probe 持有句柄时停止应返回完成信号");
+    assert_eq!(store.status("id").unwrap().state, "stopping");
+    let returned = store.finish_probe_with_warning(
+        "id",
+        generation,
+        forward,
+        Ok(true),
+        String::new(),
+        None,
+        true,
+        Instant::now(),
+    );
+    let mut forward = returned.expect("探活结束后应归还句柄");
+    forward.stop_forward().unwrap();
+    store.finish_stop("id", stop_gen, None);
+    assert!(wait_stop_signal(&signal, Duration::from_millis(0)));
+    assert_eq!(store.status("id").unwrap().state, "stopped");
+}
+
+#[test]
+fn running_exit_with_historical_channel_prohibited_still_reconnects() {
+    let mut store = RuntimeStore::<FakeForward>::new();
+    let ticket = started(&mut store, "id");
+    let now = Instant::now();
+    store.commit_start("id", &ticket, fake(), now).unwrap();
+    let (generation, mut forward) = store.take_forward("id").unwrap();
+    forward.running = false;
+    store.finish_probe_with_warning(
+        "id",
+        generation,
+        forward,
+        Ok(false),
+        "channel 2: open failed: administratively prohibited: open failed".into(),
+        None,
+        true,
+        now,
+    );
+    assert_eq!(store.status("id").unwrap().state, "reconnecting");
 }

@@ -9,9 +9,23 @@ pub(crate) enum ErrorClass {
     Transient,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ErrorStage {
+    Startup,
+    Running,
+}
+
+#[cfg(test)]
 pub(crate) fn classify_error(error: &str) -> ErrorClass {
+    classify_error_for_stage(error, ErrorStage::Startup)
+}
+
+/// 区分启动建连阶段与运行期退出的错误分类：
+/// 已建立的隧道在运行期普通断线退出时，stderr 尾部可能仍残留历史单次业务通道拒绝
+/// （如 `administratively prohibited`），不应据此将后续普通断线误判为永久故障。
+pub(crate) fn classify_error_for_stage(error: &str, stage: ErrorStage) -> ErrorClass {
     let message = error.to_ascii_lowercase();
-    let permanent = [
+    let always_permanent = [
         "permission denied",
         "authentication failed",
         "too many authentication failures",
@@ -23,7 +37,6 @@ pub(crate) fn classify_error(error: &str) -> ErrorClass {
         "bad forwarding specification",
         "invalid option",
         "cannot parse",
-        "administratively prohibited",
         "port forwarding is disabled",
         "address already in use",
         "is already in use or cannot be bound",
@@ -31,6 +44,7 @@ pub(crate) fn classify_error(error: &str) -> ErrorClass {
         "bind: address in use",
         "remote port forwarding failed",
     ];
+    let startup_only_permanent = ["administratively prohibited"];
     let cautious_auth = [
         "incorrect password",
         "invalid password",
@@ -44,15 +58,21 @@ pub(crate) fn classify_error(error: &str) -> ErrorClass {
         "unprotected private key file",
         "bad permissions: ignore key",
     ];
-    if permanent
+    if always_permanent
         .iter()
         .chain(cautious_auth.iter())
         .any(|keyword| message.contains(keyword))
     {
-        ErrorClass::Permanent
-    } else {
-        ErrorClass::Transient
+        return ErrorClass::Permanent;
     }
+    if stage == ErrorStage::Startup
+        && startup_only_permanent
+            .iter()
+            .any(|keyword| message.contains(keyword))
+    {
+        return ErrorClass::Permanent;
+    }
+    ErrorClass::Transient
 }
 
 /// 统一异常弹窗的错误分类，随 TunnelStatus 序列化给前端（camelCase）。
@@ -202,6 +222,26 @@ mod tests {
         assert_eq!(alert_kind("x").as_str(), "networkError");
         assert_eq!(AlertKind::RemoteServiceDown.as_str(), "remoteServiceDown");
         assert_eq!(AlertKind::SshUnreachable.as_str(), "sshUnreachable");
+    }
+
+    #[test]
+    fn classifies_error_for_stage_by_context() {
+        let historical_channel_rejection =
+            "channel 2: open failed: administratively prohibited: open failed";
+        assert_eq!(
+            classify_error_for_stage(historical_channel_rejection, ErrorStage::Running),
+            ErrorClass::Transient
+        );
+        assert_eq!(
+            classify_error_for_stage(historical_channel_rejection, ErrorStage::Startup),
+            ErrorClass::Permanent
+        );
+        for stage in [ErrorStage::Startup, ErrorStage::Running] {
+            assert_eq!(
+                classify_error_for_stage("Host key verification failed.", stage),
+                ErrorClass::Permanent
+            );
+        }
     }
 
     #[test]

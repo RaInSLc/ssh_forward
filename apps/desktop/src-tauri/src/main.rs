@@ -50,11 +50,14 @@ fn main() {
                 pending_starts: Arc::new(Mutex::new(VecDeque::new())),
                 config_generation: Arc::new(AtomicU64::new(1)),
                 auto_start_epoch: Arc::new(AtomicU64::new(1)),
+                auto_start_cancelled_epoch: Arc::new(AtomicU64::new(0)),
                 stop_epoch: Arc::new(AtomicU64::new(0)),
                 supervisor_health: Arc::new(Mutex::new(SupervisorHealth {
                     state: "stopped".into(),
                     message: None,
                 })),
+                last_known_config: Arc::new(Mutex::new(None)),
+                config_seen_on_disk: Arc::new(AtomicBool::new(false)),
             };
             app.manage(state.clone());
             supervisor::start(&state).map_err(std::io::Error::other)?;
@@ -98,7 +101,7 @@ fn main() {
             commands::edit_tunnel,
             commands::delete_tunnel,
             commands::start_tunnel,
-            commands::get_tunnel_diagnostics,
+            diagnostics::get_tunnel_diagnostics,
             diagnostics::check_tunnel_health,
             commands::open_tunnel_in_browser,
             commands::stop_tunnel,

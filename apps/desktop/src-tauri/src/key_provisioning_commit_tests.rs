@@ -49,11 +49,14 @@ impl Fixture {
             pending_starts: Arc::new(Mutex::new(VecDeque::new())),
             config_generation: Arc::new(AtomicU64::new(0)),
             auto_start_epoch: Arc::new(AtomicU64::new(0)),
+            auto_start_cancelled_epoch: Arc::new(AtomicU64::new(0)),
             stop_epoch: Arc::new(AtomicU64::new(0)),
             supervisor_health: Arc::new(Mutex::new(SupervisorHealth {
                 state: "stopped".into(),
                 message: None,
             })),
+            last_known_config: Arc::new(Mutex::new(None)),
+            config_seen_on_disk: Arc::new(AtomicBool::new(false)),
         };
         Self { directory, state }
     }

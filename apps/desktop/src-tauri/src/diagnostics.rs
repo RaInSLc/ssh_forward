@@ -18,6 +18,40 @@ const LOG_TAIL_WINDOW_GROWTH: u64 = 4;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[tauri::command]
+pub(crate) async fn get_tunnel_diagnostics(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || diagnostics_for(&state, &name))
+        .await
+        .map_err(|error| format!("读取诊断日志失败：{error}"))?
+}
+
+fn diagnostics_for(state: &AppState, name: &str) -> Result<String, String> {
+    let (path, config, _) = crate::snapshot::load_active_config(state)?;
+    let tunnel = config
+        .tunnels
+        .iter()
+        .find(|item| item.name == name)
+        .ok_or_else(|| format!("未找到 Tunnel '{name}'"))?;
+    let missing = |p: &Path| format!("暂无诊断信息（日志文件 {} 不存在或为空）", p.display());
+    if let Ok(runtime) = state.runtime.lock()
+        && let Some(forward) = runtime.running(&tunnel.id)
+    {
+        let text = forward.diagnostics_text();
+        if !text.is_empty() {
+            return Ok(text);
+        }
+        if let Some(log_path) = forward.log_path() {
+            return read_log_tail(log_path).ok_or_else(|| missing(log_path));
+        }
+    }
+    let log_path = tunnel_log_path(&path, &tunnel.id);
+    read_log_tail(&log_path).ok_or_else(|| missing(&log_path))
+}
+
+#[tauri::command]
 pub(crate) async fn check_tunnel_health(
     name: String,
     probe_http: Option<bool>,

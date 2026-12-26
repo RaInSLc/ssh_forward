@@ -40,7 +40,7 @@ pub(crate) fn start_by_id(
     }
     if generation_changed(state, expected_generation) {
         requeue_stale_source(state, tunnel_id, source);
-        return Ok(());
+        return stale_generation(source);
     }
     let tunnel = config
         .tunnels
@@ -87,6 +87,7 @@ pub(crate) fn start_by_id(
         }
         if generation_changed(state, expected_generation) {
             requeue_stale_source(state, tunnel_id, source);
+            return stale_generation(source);
         }
         return Ok(());
     }
@@ -102,7 +103,7 @@ pub(crate) fn start_by_id(
     }
     if generation_changed(state, expected_generation) {
         release_stale_start(state, tunnel_id, source, &ticket);
-        return Ok(());
+        return stale_generation(source);
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         build_ready_forward(&path, &config, &tunnel, &ticket)
@@ -122,7 +123,7 @@ pub(crate) fn start_by_id(
                 }
                 release_stale_start(state, tunnel_id, source, &ticket);
                 let _ = forward.stop_forward();
-                return Ok(());
+                return stale_generation(source);
             }
             let commit = state
                 .runtime
@@ -167,6 +168,14 @@ pub(crate) fn start_by_id(
             }
             Err(error)
         }
+    }
+}
+
+fn stale_generation(source: StartSource) -> Result<(), String> {
+    if source == StartSource::Manual {
+        Err("配置已变更，请重试".into())
+    } else {
+        Ok(())
     }
 }
 

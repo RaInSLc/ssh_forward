@@ -125,7 +125,7 @@ function ToggleButton({ model, props, compact = false }: {
   const action = props.action;
   return <button className={`${compact ? "btn-sm " : ""}${stopping ? "btn-stop" : "btn-start"}`}
     disabled={model.stopping || (!stopping && !model.canStart)}
-    onClick={() => void action(stopping ? "stop_tunnel" : "start_tunnel", { name: model.tunnel.name })}>
+    onClick={() => void action(stopping ? "stop_tunnel" : "start_tunnel", { id: model.tunnel.id, name: model.tunnel.name })}>
     {model.starting ? "取消启动" : model.stopping ? "停止中" : model.reconnecting ? "取消重连" : stopping ? "停止" : model.paused ? "手动重试" : "启动"}
   </button>;
 }

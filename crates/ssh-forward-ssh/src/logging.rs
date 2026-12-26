@@ -132,6 +132,8 @@ impl LogSink {
 
 #[derive(Default)]
 pub(crate) struct Diagnostics {
+    expected_local_port: Option<u16>,
+    local_forward_confirmed: bool,
     expected_remote_confirmation: Option<String>,
     remote_forward_confirmed: bool,
     tail: VecDeque<String>,
@@ -141,10 +143,21 @@ pub(crate) struct Diagnostics {
 impl Diagnostics {
     pub(crate) fn new(log_path: Option<&Path>) -> Self {
         Self {
+            expected_local_port: None,
+            local_forward_confirmed: false,
             expected_remote_confirmation: None,
             remote_forward_confirmed: false,
             tail: VecDeque::new(),
             log: log_path.and_then(LogSink::open),
+        }
+    }
+
+    pub(crate) fn expect_forward(&mut self, tunnel: &Tunnel) {
+        match tunnel.kind {
+            TunnelType::Local | TunnelType::Dynamic => {
+                self.expected_local_port = Some(tunnel.local.port);
+            }
+            TunnelType::Remote => self.expect_remote_forward(tunnel),
         }
     }
 
@@ -170,12 +183,23 @@ impl Diagnostics {
         }
     }
 
+    pub(crate) fn local_forward_confirmed(&self) -> bool {
+        self.local_forward_confirmed
+    }
+
     pub(crate) fn remote_forward_confirmed(&self) -> bool {
         self.remote_forward_confirmed
     }
 
     pub(crate) fn record(&mut self, line: &str) {
-        if self.expected_remote_confirmation.as_deref() == Some(line.trim_end()) {
+        let trimmed = line.trim_end();
+        if let Some(port) = self.expected_local_port
+            && trimmed.starts_with("debug1: Local forwarding listening on ")
+            && trimmed.ends_with(&format!(" port {port}."))
+        {
+            self.local_forward_confirmed = true;
+        }
+        if self.expected_remote_confirmation.as_deref() == Some(trimmed) {
             self.remote_forward_confirmed = true;
         }
         if self.tail.len() == STDERR_TAIL_LIMIT {

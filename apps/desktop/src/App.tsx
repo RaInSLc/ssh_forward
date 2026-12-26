@@ -72,7 +72,7 @@ export default function App() {
   const snapshotRequestId = useRef(0);
   const snapshotInFlight = useRef<Promise<void> | null>(null);
   const snapshotQueued = useRef(false);
-  const consecutiveSkippedSnapshots = useRef(0);
+  const consecutiveSkippedSuccess = useRef(0); const consecutiveSkippedError = useRef(0);
   const snapshotNoticeActive = useRef(true);
   const diagnosticsRequestId = useRef(0);
   const portRequestId = useRef(0);
@@ -105,11 +105,11 @@ export default function App() {
       try {
         const res = await invoke<Snapshot>("get_snapshot");
         if (requestId !== snapshotRequestId.current) return;
-        if (snapshotQueued.current && consecutiveSkippedSnapshots.current === 0) {
-          consecutiveSkippedSnapshots.current += 1;
+        if (snapshotQueued.current && consecutiveSkippedSuccess.current === 0) {
+          consecutiveSkippedSuccess.current += 1;
           return;
         }
-        consecutiveSkippedSnapshots.current = 0;
+        consecutiveSkippedSuccess.current = 0;
         setSnapshot(res);
         const fresh = collectAlerts(res.statuses ?? {}, shownAlerts.current);
         setAlerts((current) => mergeAlerts(current, fresh, res.statuses ?? {}));
@@ -117,9 +117,9 @@ export default function App() {
         if (res.config?.settings && !settingsDirty.current) setSettingsForm(settingsFromSnapshot(res.config.settings));
       } catch (error) {
         if (requestId === snapshotRequestId.current) {
-          if (snapshotQueued.current && consecutiveSkippedSnapshots.current === 0) {
-            consecutiveSkippedSnapshots.current += 1;
-          } else { consecutiveSkippedSnapshots.current = 0;
+          if (snapshotQueued.current && consecutiveSkippedError.current === 0) {
+            consecutiveSkippedError.current += 1;
+          } else { consecutiveSkippedError.current = 0;
             snapshotNoticeActive.current = true; setNotice(String(error)); }
         }
       } finally {
@@ -180,8 +180,8 @@ export default function App() {
     }
     if (!bypassActionLock) actionLock.current = true;
     try {
-      await invoke(command, command === "start_tunnel" && snapshot?.stopEpoch !== undefined
-        ? { ...payload, expectedStopEpoch: snapshot.stopEpoch } : payload);
+      await invoke(command, command === "start_tunnel" ? { ...payload, ...(snapshot?.stopEpoch !== undefined
+        ? { expectedStopEpoch: snapshot.stopEpoch } : {}), expectedGeneration: snapshot?.configGeneration } : payload);
       if ((command === "start_tunnel" || command === "open_tunnel_in_browser") && typeof payload.name === "string") {
         const used = tunnels.find((item) => item.name === payload.name);
         if (used) markTunnelsUsed([used.id]);

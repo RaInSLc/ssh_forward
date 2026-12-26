@@ -341,10 +341,14 @@ pub fn listen_addresses_conflict(left: &str, right: &str) -> bool {
 
 fn normalize_bind_address(host: &str) -> String {
     let host = host.trim();
-    host.strip_prefix('[')
+    let host = host
+        .strip_prefix('[')
         .and_then(|value| value.strip_suffix(']'))
         .unwrap_or(host)
-        .to_ascii_lowercase()
+        .to_ascii_lowercase();
+    host.parse::<IpAddr>()
+        .map(|ip| ip.to_string())
+        .unwrap_or(host)
 }
 
 fn require_nonempty(value: &str, field: &str) -> Result<(), ConfigError> {
