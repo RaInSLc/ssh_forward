@@ -31,63 +31,6 @@ pub(crate) async fn prepare_ssh_key(
 }
 
 #[tauri::command]
-pub(crate) async fn deploy_host_public_key(
-    host_id: String,
-    private_key_path: String,
-    state: State<'_, AppState>,
-) -> Result<crate::key_provisioning::DeployResult, String> {
-    let state = state.inner().clone();
-    // SSH 部署会等待远端进程，不能占用处理窗口事件的线程。
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::key_provisioning::deploy_key(&state, &host_id, &private_key_path)
-    })
-    .await
-    .map_err(|error| format!("公钥部署后台任务失败：{error}"))?
-}
-
-#[tauri::command]
-pub(crate) async fn verify_host_private_key(
-    host_id: String,
-    private_key_path: String,
-    state: State<'_, AppState>,
-) -> Result<crate::key_provisioning::KeyInfo, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::key_provisioning::verify_key(&state, &host_id, &private_key_path)
-    })
-    .await
-    .map_err(|error| format!("私钥验证后台任务失败：{error}"))?
-}
-
-#[tauri::command]
-pub(crate) async fn commit_host_private_key(
-    host_id: String,
-    private_key_path: String,
-    remove_stored_password: bool,
-    state: State<'_, AppState>,
-) -> Result<crate::key_provisioning::KeyInfo, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::key_provisioning::commit_key(
-            &state,
-            &host_id,
-            &private_key_path,
-            remove_stored_password,
-        )
-    })
-    .await
-    .map_err(|error| format!("私钥认证提交后台任务失败：{error}"))?
-}
-
-fn config_path(state: &AppState) -> Result<PathBuf, String> {
-    state
-        .config_path
-        .lock()
-        .map(|path| path.clone())
-        .map_err(|_| "配置路径锁不可用".into())
-}
-
-#[tauri::command]
 pub(crate) async fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || load_snapshot(&state))
@@ -221,8 +164,8 @@ pub(crate) fn create_host(input: HostInput, state: State<'_, AppState>) -> Resul
         .config_operation
         .lock()
         .map_err(|_| "配置操作锁不可用")?;
-    let host = upsert_host(&config_path(&state)?, None, host_draft(input)?)
-        .map_err(|error| error.to_string())?;
+    let (path, _, _) = crate::snapshot::load_active_config(&state)?;
+    let host = upsert_host(&path, None, host_draft(input)?).map_err(|error| error.to_string())?;
     state
         .config_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -233,13 +176,17 @@ pub(crate) fn create_host(input: HostInput, state: State<'_, AppState>) -> Resul
 pub(crate) fn edit_host(
     original_name: String,
     input: HostInput,
+    expected_generation: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Host, String> {
     let _operation = state
         .config_operation
         .lock()
         .map_err(|_| "配置操作锁不可用")?;
-    let path = config_path(&state)?;
+    let (path, _, generation) = crate::snapshot::load_active_config(&state)?;
+    if expected_generation.is_some_and(|expected| expected != generation) {
+        return Err("配置已变更，请刷新后重试编辑".into());
+    }
     ensure_host_editable(&state, &path, &original_name)?;
     let host = upsert_host(&path, Some(&original_name), host_draft(input)?)
         .map_err(|error| error.to_string())?;
@@ -289,13 +236,19 @@ pub(crate) fn ensure_host_has_no_active_tunnels(
 }
 
 #[tauri::command]
-pub(crate) fn delete_host(name: String, state: State<'_, AppState>) -> Result<(), String> {
+pub(crate) fn delete_host(
+    name: String,
+    expected_generation: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let _operation = state
         .config_operation
         .lock()
         .map_err(|_| "配置操作锁不可用")?;
-    let path = config_path(&state)?;
-    let config = load(&path).map_err(|error| error.to_string())?;
+    let (path, config, generation) = crate::snapshot::load_active_config(&state)?;
+    if expected_generation.is_some_and(|expected| expected != generation) {
+        return Err("配置已变更，请刷新后重试删除".into());
+    }
     if let Some(host) = config.hosts.iter().find(|host| host.name == name) {
         ensure_host_has_no_active_tunnels(&state, &config, &host.id, "删除")?;
     }
@@ -315,8 +268,9 @@ pub(crate) fn create_tunnel(
         .config_operation
         .lock()
         .map_err(|_| "配置操作锁不可用")?;
-    let tunnel = upsert_tunnel(&config_path(&state)?, None, tunnel_draft(input)?)
-        .map_err(|error| error.to_string())?;
+    let (path, _, _) = crate::snapshot::load_active_config(&state)?;
+    let tunnel =
+        upsert_tunnel(&path, None, tunnel_draft(input)?).map_err(|error| error.to_string())?;
     state
         .config_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -324,8 +278,7 @@ pub(crate) fn create_tunnel(
 }
 
 fn tunnel_by_name(state: &AppState, name: &str) -> Result<(PathBuf, Config, Tunnel), String> {
-    let path = config_path(state)?;
-    let config = load(&path).map_err(|error| error.to_string())?;
+    let (path, config, _) = crate::snapshot::load_active_config(state)?;
     let tunnel = config
         .tunnels
         .iter()
@@ -339,13 +292,22 @@ fn tunnel_by_name(state: &AppState, name: &str) -> Result<(PathBuf, Config, Tunn
 pub(crate) fn edit_tunnel(
     original_name: String,
     input: TunnelInput,
+    expected_generation: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<Tunnel, String> {
     let _operation = state
         .config_operation
         .lock()
         .map_err(|_| "配置操作锁不可用")?;
-    let (_, _, tunnel) = tunnel_by_name(&state, &original_name)?;
+    let (path, config, generation) = crate::snapshot::load_active_config(&state)?;
+    if expected_generation.is_some_and(|expected| expected != generation) {
+        return Err("配置已变更，请刷新后重试编辑".into());
+    }
+    let tunnel = config
+        .tunnels
+        .iter()
+        .find(|item| item.name == original_name)
+        .ok_or("未找到 Tunnel")?;
     if state
         .runtime
         .lock()
@@ -354,12 +316,8 @@ pub(crate) fn edit_tunnel(
     {
         return Err("请先停止 Tunnel 再编辑".into());
     }
-    let tunnel = upsert_tunnel(
-        &config_path(&state)?,
-        Some(&original_name),
-        tunnel_draft(input)?,
-    )
-    .map_err(|error| error.to_string())?;
+    let tunnel = upsert_tunnel(&path, Some(&original_name), tunnel_draft(input)?)
+        .map_err(|error| error.to_string())?;
     state
         .config_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -367,14 +325,27 @@ pub(crate) fn edit_tunnel(
 }
 
 #[tauri::command]
-pub(crate) async fn delete_tunnel(name: String, state: State<'_, AppState>) -> Result<(), String> {
+pub(crate) async fn delete_tunnel(
+    name: String,
+    expected_generation: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = state
             .config_operation
             .lock()
             .map_err(|_| "配置操作锁不可用")?;
-        let (path, _, tunnel) = tunnel_by_name(&state, &name)?;
+        let (path, config, generation) = crate::snapshot::load_active_config(&state)?;
+        if expected_generation.is_some_and(|expected| expected != generation) {
+            return Err("配置已变更，请刷新后重试删除".into());
+        }
+        let tunnel = config
+            .tunnels
+            .iter()
+            .find(|item| item.name == name)
+            .cloned()
+            .ok_or("未找到 Tunnel")?;
         stop_by_id(&state, &tunnel.id)?;
         remove_tunnel(&path, &name).map_err(|error| error.to_string())?;
         remove_tunnel_logs(&path, &tunnel.id);
@@ -408,12 +379,19 @@ pub(crate) async fn start_tunnel(
         if expected_generation.is_some_and(|expected| expected != generation) {
             return Err("配置已变更，请刷新后重试".into());
         }
-        let tunnel = id
-            .as_deref()
-            .and_then(|tid| config.tunnels.iter().find(|item| item.id == tid))
-            .or_else(|| config.tunnels.iter().find(|item| item.name == name))
-            .ok_or_else(|| format!("未找到 Tunnel '{name}'"))?
-            .clone();
+        let tunnel = match id.as_deref().map(str::trim).filter(|tid| !tid.is_empty()) {
+            Some(tid) => config
+                .tunnels
+                .iter()
+                .find(|item| item.id == tid)
+                .ok_or_else(|| format!("未找到目标 Tunnel (id={tid})，配置可能已变更"))?,
+            None => config
+                .tunnels
+                .iter()
+                .find(|item| item.name == name)
+                .ok_or_else(|| format!("未找到 Tunnel '{name}'"))?,
+        }
+        .clone();
         drop(_operation);
         start_by_id(
             &state,

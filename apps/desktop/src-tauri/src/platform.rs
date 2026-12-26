@@ -89,6 +89,80 @@ fn write_preferences_file(app: &AppHandle, value: &Preferences) -> Result<(), St
     result
 }
 
+pub(crate) fn verify_local_port_ownership(
+    targets: &[std::net::SocketAddr],
+    owner_pid: u32,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let output = std::process::Command::new("netstat")
+            .args(["-ano", "-p", "TCP"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if let Ok(output) = output
+            && output.status.success()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            return check_netstat_ownership(&text, targets, owner_pid);
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (targets, owner_pid);
+        Ok(())
+    }
+}
+
+#[cfg(any(windows, test))]
+fn check_netstat_ownership(
+    output: &str,
+    targets: &[std::net::SocketAddr],
+    owner_pid: u32,
+) -> Result<(), String> {
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 5 || !cols[0].eq_ignore_ascii_case("TCP") {
+            continue;
+        }
+        if !cols[3].eq_ignore_ascii_case("LISTENING") {
+            continue;
+        }
+        let Ok(listen_addr) = cols[1].parse::<std::net::SocketAddr>() else {
+            continue;
+        };
+        let Ok(pid) = cols[4].parse::<u32>() else {
+            continue;
+        };
+        if pid == 0 || pid == owner_pid {
+            continue;
+        }
+        if targets.iter().any(|target| {
+            target.port() == listen_addr.port()
+                && (target.ip() == listen_addr.ip()
+                    || (target.ip().is_ipv4() && listen_addr.ip().is_unspecified())
+                    || (target.ip().is_ipv6() && listen_addr.ip().is_unspecified())
+                    || (listen_addr.ip().is_ipv4() && target.ip().is_unspecified())
+                    || (listen_addr.ip().is_ipv6() && target.ip().is_unspecified()))
+        }) {
+            return Err(format!(
+                "本地端口 {}:{} 已被其他进程 (PID {pid}) 占用或启用了地址复用",
+                listen_addr.ip(),
+                listen_addr.port()
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn has_saved_config_path(app: &AppHandle) -> bool {
+    read_preferences_file(app)
+        .map(|preferences| !preferences.config_path.trim().is_empty())
+        .unwrap_or(false)
+}
+
 pub(crate) fn default_config_path(app: &AppHandle) -> Result<PathBuf, String> {
     let stored = read_preferences_file(app)
         .map(|preferences| PathBuf::from(preferences.config_path))
@@ -287,7 +361,7 @@ pub(crate) fn protect_password(_password: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_openable_url, local_browser_url};
+    use super::{check_netstat_ownership, ensure_openable_url, local_browser_url};
     use ssh_forward_config::{Endpoint, Tunnel, TunnelType};
 
     fn tunnel(host: &str) -> Tunnel {
@@ -372,6 +446,24 @@ mod tests {
 
         value.kind = TunnelType::Remote;
         assert!(local_browser_url(&value).is_err());
+    }
+
+    #[test]
+    fn netstat_ownership_detects_foreign_pid_on_same_or_wildcard_address() {
+        let sample = "\
+  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       4321
+  TCP    [::1]:8080             [::]:0                 LISTENING       1234
+";
+        let targets: Vec<std::net::SocketAddr> = vec![
+            "127.0.0.1:8080".parse().unwrap(),
+            "[::1]:8080".parse().unwrap(),
+        ];
+        let err = check_netstat_ownership(sample, &targets, 1234).unwrap_err();
+        assert!(err.contains("4321"));
+        assert!(check_netstat_ownership(sample, &targets, 4321).is_err());
+
+        let clean = "  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       1234\n";
+        assert!(check_netstat_ownership(clean, &["127.0.0.1:8080".parse().unwrap()], 1234).is_ok());
     }
 
     #[cfg(windows)]

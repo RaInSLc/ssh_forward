@@ -122,6 +122,20 @@ impl OpenSshForward {
             .is_ok_and(|diagnostics| diagnostics.local_forward_confirmed())
     }
 
+    pub fn local_listening_ips(&self) -> Vec<std::net::IpAddr> {
+        self.diagnostics
+            .lock()
+            .map(|diagnostics| diagnostics.local_listening_ips())
+            .unwrap_or_default()
+    }
+
+    pub fn local_bind_error(&self) -> Option<String> {
+        self.diagnostics
+            .lock()
+            .ok()
+            .and_then(|diagnostics| diagnostics.local_bind_error())
+    }
+
     pub fn remote_forward_confirmed(&self) -> bool {
         self.diagnostics
             .lock()

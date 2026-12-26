@@ -68,19 +68,47 @@ pub(crate) fn start_by_id(
         return Ok(());
     }
     let mut stale_before_ticket = false;
+    let mut route_changed_on_reconnect = false;
     let start = {
         let mut runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
         if generation_changed(state, expected_generation) || stop_epoch_changed(state, stop_epoch) {
             stale_before_ticket = true;
             None
+        } else if source == StartSource::Reconnect
+            && let Some(prev_meta) = runtime.meta(tunnel_id)
+            && !prev_meta.same_route(&tunnel)
+        {
+            route_changed_on_reconnect = true;
+            None
         } else {
-            runtime.begin_start(
+            let ticket = runtime.begin_start(
                 tunnel_id,
                 source == StartSource::Manual,
                 source != StartSource::Reconnect,
-            )
+            );
+            if ticket.is_some() {
+                runtime.set_meta(
+                    tunnel_id,
+                    crate::runtime::ActiveTunnelMeta::from_tunnel(&tunnel),
+                );
+            }
+            ticket
         }
     };
+    if route_changed_on_reconnect {
+        if let Ok(mut runtime) = state.runtime.lock()
+            && let Some(ticket) = runtime.begin_start(tunnel_id, false, false)
+        {
+            runtime.fail_start(
+                tunnel_id,
+                &ticket,
+                "配置目标或端口已变更，已暂停自动重连；请确认后手动重启".into(),
+                false,
+                Instant::now(),
+            );
+        }
+        return Ok(());
+    }
     if stale_before_ticket {
         if stop_epoch_changed(state, stop_epoch) {
             return stop_cancelled(source);
@@ -93,7 +121,13 @@ pub(crate) fn start_by_id(
     }
     let ticket = match start {
         Some(ticket) => ticket,
-        None => return Ok(()),
+        None => {
+            return if source == StartSource::Manual {
+                Err("Tunnel 已在运行或正在处理中".into())
+            } else {
+                Ok(())
+            };
+        }
     };
     if stop_epoch_changed(state, stop_epoch) {
         if let Ok(mut runtime) = state.runtime.lock() {

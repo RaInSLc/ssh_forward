@@ -80,6 +80,42 @@ pub(crate) struct AppState {
     pub(crate) last_known_config: Arc<Mutex<Option<Config>>>,
     /// 当前路径是否已在磁盘上存在过，避免既有文件移走后静默退化为空配置。
     pub(crate) config_seen_on_disk: Arc<AtomicBool>,
+    pub(crate) tray_ready: Arc<AtomicBool>,
+}
+
+/// 隧道启动时记录的非敏感元数据摘要，用于配置漂移对比与外部删除后保持管理可见。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActiveTunnelMeta {
+    pub(crate) name: String,
+    pub(crate) host_id: String,
+    pub(crate) kind: TunnelType,
+    pub(crate) local_host: String,
+    pub(crate) local_port: u16,
+    pub(crate) remote_host: Option<String>,
+    pub(crate) remote_port: Option<u16>,
+}
+
+impl ActiveTunnelMeta {
+    pub(crate) fn from_tunnel(tunnel: &Tunnel) -> Self {
+        Self {
+            name: tunnel.name.clone(),
+            host_id: tunnel.host_id.clone(),
+            kind: tunnel.kind,
+            local_host: tunnel.local.host.clone(),
+            local_port: tunnel.local.port,
+            remote_host: tunnel.remote.as_ref().map(|item| item.host.clone()),
+            remote_port: tunnel.remote.as_ref().map(|item| item.port),
+        }
+    }
+
+    pub(crate) fn same_route(&self, tunnel: &Tunnel) -> bool {
+        self.host_id == tunnel.host_id
+            && self.kind == tunnel.kind
+            && self.local_host == tunnel.local.host
+            && self.local_port == tunnel.local.port
+            && self.remote_host.as_deref() == tunnel.remote.as_ref().map(|item| item.host.as_str())
+            && self.remote_port == tunnel.remote.as_ref().map(|item| item.port)
+    }
 }
 
 #[derive(Clone, Serialize, Debug, PartialEq, Eq)]
@@ -100,14 +136,25 @@ pub(crate) struct TunnelStatus {
     pub(crate) started_at_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reconnect_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) config_drift: Option<String>,
 }
 
 pub(crate) trait ForwardControl {
     fn running(&mut self) -> Result<bool, String>;
     fn stop_forward(&mut self) -> Result<(), String>;
     fn exit_stderr_tail(&mut self) -> Vec<String>;
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
     fn local_forward_confirmed(&self) -> bool {
         true
+    }
+    fn local_listening_ips(&self) -> Vec<std::net::IpAddr> {
+        Vec::new()
+    }
+    fn local_bind_error(&self) -> Option<String> {
+        None
     }
     fn remote_forward_confirmed(&self) -> bool;
     fn channel_warning(&self) -> Option<String> {
@@ -125,8 +172,17 @@ impl ForwardControl for OpenSshForward {
     fn exit_stderr_tail(&mut self) -> Vec<String> {
         self.exit_stderr_tail()
     }
+    fn process_id(&self) -> Option<u32> {
+        Some(self.id())
+    }
     fn local_forward_confirmed(&self) -> bool {
         OpenSshForward::local_forward_confirmed(self)
+    }
+    fn local_listening_ips(&self) -> Vec<std::net::IpAddr> {
+        OpenSshForward::local_listening_ips(self)
+    }
+    fn local_bind_error(&self) -> Option<String> {
+        OpenSshForward::local_bind_error(self)
     }
     fn remote_forward_confirmed(&self) -> bool {
         OpenSshForward::remote_forward_confirmed(self)
@@ -199,9 +255,10 @@ pub(crate) fn wait_until_ready<F: ForwardControl>(
                 }
             }
             _ => {
-                if forward.local_forward_confirmed()
-                    && is_port_bound(&tunnel.local.host, tunnel.local.port)
-                {
+                if let Some(bind_error) = forward.local_bind_error() {
+                    return Err(bind_error);
+                }
+                if forward.local_forward_confirmed() && verify_local_listening(forward, tunnel)? {
                     return Ok(());
                 }
                 if Instant::now() >= deadline {
@@ -216,20 +273,45 @@ pub(crate) fn wait_until_ready<F: ForwardControl>(
     }
 }
 
-/// 通过“再次 bind 同一地址是否返回 `AddrInUse`”判断监听是否已建立。
-///
-/// 相比直接 TCP connect，本方法不会向远端目标发起一次真实转发，
-/// 避免启动/重连探活对数据库、SMTP 等对连接敏感的服务产生副作用。
-fn is_port_bound(host: &str, port: u16) -> bool {
-    let Ok(addresses) = (host, port).to_socket_addrs() else {
-        return false;
+pub(crate) fn verify_local_listening<F: ForwardControl>(
+    forward: &F,
+    tunnel: &Tunnel,
+) -> Result<bool, String> {
+    let Ok(addrs_iter) = (tunnel.local.host.as_str(), tunnel.local.port).to_socket_addrs() else {
+        return Ok(false);
     };
-    addresses.into_iter().any(|address| {
-        matches!(
-            TcpListener::bind(address),
+    let targets: Vec<std::net::SocketAddr> = addrs_iter.collect();
+    if targets.is_empty() {
+        return Ok(false);
+    }
+    let listening_ips = forward.local_listening_ips();
+    let mut any_bound = false;
+    for addr in &targets {
+        let bound = matches!(
+            TcpListener::bind(addr),
             Err(error) if error.kind() == io::ErrorKind::AddrInUse
-        )
-    })
+        );
+        if bound {
+            any_bound = true;
+            if !listening_ips.is_empty()
+                && !listening_ips.iter().any(|ip| {
+                    *ip == addr.ip() || (ip.is_unspecified() && ip.is_ipv4() == addr.ip().is_ipv4())
+                })
+            {
+                return Err(format!(
+                    "本地地址 {} 被其他进程占用，导致双栈监听不完整",
+                    addr
+                ));
+            }
+        }
+    }
+    if !any_bound {
+        return Ok(false);
+    }
+    if let Some(pid) = forward.process_id() {
+        crate::platform::verify_local_port_ownership(&targets, pid)?;
+    }
+    Ok(true)
 }
 
 fn describe_ready_exit(stderr: &[String]) -> String {
@@ -254,15 +336,43 @@ pub(crate) fn statuses_by_name<F>(
     runtime: &RuntimeStore<F>,
     config: &Config,
 ) -> HashMap<String, TunnelStatus> {
-    config
+    let mut map: HashMap<String, TunnelStatus> = config
         .tunnels
         .iter()
         .filter_map(|tunnel| {
-            runtime
-                .status(&tunnel.id)
-                .map(|status| (tunnel.name.clone(), status))
+            runtime.status(&tunnel.id).map(|mut status| {
+                if runtime.is_active(&tunnel.id)
+                    && let Some(meta) = runtime.meta(&tunnel.id)
+                    && !meta.same_route(tunnel)
+                {
+                    status.config_drift = Some(format!(
+                        "运行中参数 ({}:{}) 与当前配置文件不一致，停止重启后按新配置生效",
+                        meta.local_host, meta.local_port
+                    ));
+                }
+                (tunnel.name.clone(), status)
+            })
         })
-        .collect()
+        .collect();
+    // 外部删除或替换隧道 ID 后，仍在运行的旧实例保留状态投影，避免失管。
+    for (id, meta) in runtime.active_entries() {
+        if config.tunnels.iter().any(|tunnel| tunnel.id == id) {
+            continue;
+        }
+        if let Some(mut status) = runtime.status(id) {
+            status.config_drift = Some(format!(
+                "该转发 ({}:{}) 已从配置文件中移除，但仍在后台运行",
+                meta.local_host, meta.local_port
+            ));
+            let key = if map.contains_key(&meta.name) {
+                format!("{} [已移除:{id}]", meta.name)
+            } else {
+                meta.name.clone()
+            };
+            map.insert(key, status);
+        }
+    }
+    map
 }
 
 pub(crate) fn retry_message(reason: &str, due: Instant) -> String {
@@ -291,6 +401,7 @@ pub(crate) fn status(
         alert_kind,
         started_at_ms: None,
         reconnect_count: None,
+        config_drift: None,
     }
 }
 
@@ -305,13 +416,15 @@ pub(crate) fn running_status(
         alert_kind: None,
         started_at_ms: Some(started_at_ms),
         reconnect_count: (reconnect_count > 0).then_some(reconnect_count),
+        config_drift: None,
     }
 }
 
 /// 停止全部转发，但保留监督线程与应用生命周期。
 ///
 /// 供托盘“停止全部转发”和窗口销毁使用；`cleanup_forwards` 在应用真正退出时调用它。
-pub(crate) fn stop_all_forwards(state: &AppState) {
+/// 若有隧道正在被巡检线程持有句柄且在超时窗口内未完成回收，返回超时隧道 ID 列表。
+pub(crate) fn stop_all_forwards(state: &AppState) -> Result<(), Vec<String>> {
     state.stop_epoch.fetch_add(1, Ordering::AcqRel);
     state.auto_start_cancelled_epoch.store(
         state.auto_start_epoch.load(Ordering::Acquire),
@@ -329,7 +442,7 @@ pub(crate) fn stop_all_forwards(state: &AppState) {
             Err(poisoned) => poisoned.into_inner().cancel(&id),
         };
         if let Some(signal) = signal {
-            wait_signals.push(signal);
+            wait_signals.push((id, signal));
             continue;
         }
         let error = forward
@@ -339,8 +452,18 @@ pub(crate) fn stop_all_forwards(state: &AppState) {
             runtime.finish_stop(&id, stop_gen, error);
         }
     }
-    for signal in wait_signals {
-        let _ = wait_stop_signal(&signal, Duration::from_secs(5));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut timed_out = Vec::new();
+    for (id, signal) in wait_signals {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || !wait_stop_signal(&signal, remaining) {
+            timed_out.push(id);
+        }
+    }
+    if timed_out.is_empty() {
+        Ok(())
+    } else {
+        Err(timed_out)
     }
 }
 
@@ -362,7 +485,7 @@ pub(crate) fn cleanup_forwards(state: &AppState) {
     for worker in workers {
         let _ = worker.join();
     }
-    stop_all_forwards(state);
+    let _ = stop_all_forwards(state);
     // 兜底：停止期间仍可能有 forward 在提交边缘，统一再取一次。
     let forwards = state
         .runtime
@@ -371,17 +494,5 @@ pub(crate) fn cleanup_forwards(state: &AppState) {
         .unwrap_or_default();
     for mut forward in forwards {
         let _ = forward.stop_forward();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_port_bound;
-
-    #[test]
-    fn detects_a_bound_listening_port_without_connecting() {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert!(is_port_bound("127.0.0.1", port));
     }
 }

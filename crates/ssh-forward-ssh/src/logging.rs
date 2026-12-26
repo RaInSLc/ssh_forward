@@ -4,6 +4,7 @@ use std::{
     collections::VecDeque,
     fs::{File, OpenOptions},
     io::{self, Write},
+    net::IpAddr,
     path::{Path, PathBuf},
 };
 
@@ -134,6 +135,8 @@ impl LogSink {
 pub(crate) struct Diagnostics {
     expected_local_port: Option<u16>,
     local_forward_confirmed: bool,
+    local_listening_ips: Vec<IpAddr>,
+    local_bind_error: Option<String>,
     expected_remote_confirmation: Option<String>,
     remote_forward_confirmed: bool,
     tail: VecDeque<String>,
@@ -145,6 +148,8 @@ impl Diagnostics {
         Self {
             expected_local_port: None,
             local_forward_confirmed: false,
+            local_listening_ips: Vec::new(),
+            local_bind_error: None,
             expected_remote_confirmation: None,
             remote_forward_confirmed: false,
             tail: VecDeque::new(),
@@ -187,6 +192,14 @@ impl Diagnostics {
         self.local_forward_confirmed
     }
 
+    pub(crate) fn local_listening_ips(&self) -> Vec<IpAddr> {
+        self.local_listening_ips.clone()
+    }
+
+    pub(crate) fn local_bind_error(&self) -> Option<String> {
+        self.local_bind_error.clone()
+    }
+
     pub(crate) fn remote_forward_confirmed(&self) -> bool {
         self.remote_forward_confirmed
     }
@@ -194,10 +207,22 @@ impl Diagnostics {
     pub(crate) fn record(&mut self, line: &str) {
         let trimmed = line.trim_end();
         if let Some(port) = self.expected_local_port
-            && trimmed.starts_with("debug1: Local forwarding listening on ")
-            && trimmed.ends_with(&format!(" port {port}."))
+            && let Some(rest) = trimmed.strip_prefix("debug1: Local forwarding listening on ")
+            && let Some(host) = rest.strip_suffix(&format!(" port {port}."))
         {
             self.local_forward_confirmed = true;
+            let host = host.trim_start_matches('[').trim_end_matches(']');
+            if let Ok(ip) = host.parse::<IpAddr>()
+                && !self.local_listening_ips.contains(&ip)
+            {
+                self.local_listening_ips.push(ip);
+            }
+        }
+        if self.expected_local_port.is_some()
+            && self.local_bind_error.is_none()
+            && is_local_bind_error(trimmed)
+        {
+            self.local_bind_error = Some(trimmed.to_owned());
         }
         if self.expected_remote_confirmation.as_deref() == Some(trimmed) {
             self.remote_forward_confirmed = true;
@@ -227,6 +252,15 @@ impl Diagnostics {
             })
             .cloned()
     }
+}
+
+fn is_local_bind_error(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("cannot listen to port")
+        || (lower.contains("bind")
+            && (lower.contains("address already in use")
+                || lower.contains("permission denied")
+                || lower.contains("cannot assign requested address")))
 }
 
 #[cfg(test)]

@@ -61,6 +61,7 @@ export type Status = {
   alertKind?: AlertKind;
   startedAtMs?: number;
   reconnectCount?: number;
+  configDrift?: string;
 };
 
 export type AppPreferences = {

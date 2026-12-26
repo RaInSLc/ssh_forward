@@ -38,10 +38,12 @@ fn main() {
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            let default_path =
+                platform::default_config_path(app.handle()).map_err(std::io::Error::other)?;
+            let seen_on_disk =
+                default_path.exists() || platform::has_saved_config_path(app.handle());
             let state = AppState {
-                config_path: Arc::new(Mutex::new(
-                    platform::default_config_path(app.handle()).map_err(std::io::Error::other)?,
-                )),
+                config_path: Arc::new(Mutex::new(default_path)),
                 config_operation: Arc::new(Mutex::new(())),
                 runtime: Arc::new(Mutex::new(runtime::RuntimeStore::new())),
                 shutdown: Arc::new(AtomicBool::new(false)),
@@ -57,14 +59,23 @@ fn main() {
                     message: None,
                 })),
                 last_known_config: Arc::new(Mutex::new(None)),
-                config_seen_on_disk: Arc::new(AtomicBool::new(false)),
+                config_seen_on_disk: Arc::new(AtomicBool::new(seen_on_disk)),
+                tray_ready: Arc::new(AtomicBool::new(false)),
             };
             app.manage(state.clone());
             supervisor::start(&state).map_err(std::io::Error::other)?;
-            if let Err(error) = tray::setup_tray(app) {
-                eprintln!("tray setup skipped: {error}");
-            }
-            if std::env::args().any(|arg| arg == "--minimized")
+            let tray_ok = match tray::setup_tray(app) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("tray setup skipped: {error}");
+                    false
+                }
+            };
+            state
+                .tray_ready
+                .store(tray_ok, std::sync::atomic::Ordering::Release);
+            if tray_ok
+                && std::env::args().any(|arg| arg == "--minimized")
                 && let Some(window) = app.get_webview_window("main")
             {
                 let _ = window.hide();
@@ -73,7 +84,10 @@ fn main() {
         })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
-                if platform::read_close_to_tray(window.app_handle()) {
+                let tray_ready = window.try_state::<AppState>().is_some_and(|state| {
+                    state.tray_ready.load(std::sync::atomic::Ordering::Acquire)
+                });
+                if tray_ready && platform::read_close_to_tray(window.app_handle()) {
                     api.prevent_close();
                     let _ = window.hide();
                 } else if let Some(state) = window.try_state::<AppState>() {
@@ -83,7 +97,7 @@ fn main() {
             tauri::WindowEvent::Destroyed => {
                 if let Some(state) = window.try_state::<AppState>() {
                     // 窗口重建/WebView 崩溃时只停止转发，不能永久关闭监督线程。
-                    stop_all_forwards(&state);
+                    let _ = stop_all_forwards(&state);
                 }
             }
             _ => {}
@@ -114,9 +128,9 @@ fn main() {
             terminal::open_host_terminal,
             commands::check_ssh_key_tools,
             commands::prepare_ssh_key,
-            commands::deploy_host_public_key,
-            commands::verify_host_private_key,
-            commands::commit_host_private_key
+            key_provisioning::deploy_host_public_key,
+            key_provisioning::verify_host_private_key,
+            key_provisioning::commit_host_private_key
         ])
         .build(tauri::generate_context!())
         .expect("error while building SSH Forward desktop application")

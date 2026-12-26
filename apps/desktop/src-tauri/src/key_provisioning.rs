@@ -14,6 +14,46 @@ use crate::{
     },
     runtime::AppState,
 };
+use tauri::State;
+
+#[tauri::command]
+pub(crate) async fn deploy_host_public_key(
+    host_id: String,
+    private_key_path: String,
+    state: State<'_, AppState>,
+) -> Result<DeployResult, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || deploy_key(&state, &host_id, &private_key_path))
+        .await
+        .map_err(|error| format!("公钥部署后台任务失败：{error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn verify_host_private_key(
+    host_id: String,
+    private_key_path: String,
+    state: State<'_, AppState>,
+) -> Result<KeyInfo, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || verify_key(&state, &host_id, &private_key_path))
+        .await
+        .map_err(|error| format!("私钥验证后台任务失败：{error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn commit_host_private_key(
+    host_id: String,
+    private_key_path: String,
+    remove_stored_password: bool,
+    state: State<'_, AppState>,
+) -> Result<KeyInfo, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        commit_key(&state, &host_id, &private_key_path, remove_stored_password)
+    })
+    .await
+    .map_err(|error| format!("私钥认证提交后台任务失败：{error}"))?
+}
 
 const DEPLOY_SCRIPT: &str = r#"umask 077; mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh" && touch "$HOME/.ssh/authorized_keys" && chmod 600 "$HOME/.ssh/authorized_keys" && IFS= read -r key && set -- $key && if awk -v t="$1" -v b="$2" '$1==t && $2==b {found=1} END {exit !found}' "$HOME/.ssh/authorized_keys"; then printf already_present; else printf '%s\n' "$key" >> "$HOME/.ssh/authorized_keys" && printf inserted; fi"#;
 

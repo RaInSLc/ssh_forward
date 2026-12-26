@@ -51,6 +51,28 @@ impl<F> RuntimeStore<F> {
         })
     }
 
+    pub(crate) fn set_meta(&mut self, id: &str, meta: super::ActiveTunnelMeta) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.meta = Some(meta);
+        }
+    }
+
+    pub(crate) fn meta(&self, id: &str) -> Option<&super::ActiveTunnelMeta> {
+        self.entries.get(id).and_then(|entry| entry.meta.as_ref())
+    }
+
+    pub(crate) fn active_entries(&self) -> Vec<(&str, &super::ActiveTunnelMeta)> {
+        self.entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                self.is_active(id)
+                    .then_some(entry.meta.as_ref())
+                    .flatten()
+                    .map(|meta| (id.as_str(), meta))
+            })
+            .collect()
+    }
+
     pub(crate) fn has_active(&self) -> bool {
         self.entries.keys().any(|id| self.is_active(id))
     }

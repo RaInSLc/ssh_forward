@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.43] - 2026-12-26
+
+### Fixed
+- **P1-1 本地与动态监听归属精确校验**：`Diagnostics` 逐一解析 `Local forwarding listening on` 的绑定 IP 与局部绑定错误，配合 Windows `netstat` PID 归属检测，彻底拦截双栈（`localhost`）部分端口被抢占或 `SO_REUSEADDR` 地址复用导致的错认监听者与误打开浏览器。
+- **P1-2 防止配置消失后隐式重建空配置**：启动阶段结合已保存配置路径初始化 `config_seen_on_disk`，并将 `load_active_config` 接入所有增删改写命令（含新增服务器/隧道与配置导入），消除文件移走后重建空白配置的风险。
+- **P1-3 稳定 ID/修订号精确寻址与外部变动保活**：`start_tunnel` 传入 `id` 时不再按名称兜底；外部改写或 CLI 删除自动递增 `config_generation`；运行期活跃但被外部移除的隧道保留状态投影与停止能力；自动重连检测到关键路由漂移时暂停自动迁移；编辑/删除命令校验 `expectedGeneration`。
+- **P1-4 切换配置隔离在途与切换期轮询**：切换配置事务期间暂停轮询、提交时作废旧请求并校验返回路径，避免切换期间晚到的旧快照覆盖新界面。
+- **P1-5 建议端口晚到不覆盖手填与 Remote 模式**：新建隧道手动编辑端口或切换为 `remote` 后立即作废在途 `get_available_port` 请求，防止反向转发错填本机服务端口。
+- **P2 可靠性与分段健康检查升级**：
+  - `format_health_report` 升级为 `[路由与解析]` / `[运行状态与配置一致性]` / `[分段验证证据]` 结构化输出，默认不发送应用层请求；
+  - 连接测试区分「仅允许端口转发、禁止执行 shell」与认证/网络失败；
+  - `RuntimeStore::begin_start` 禁止运行中重复启动累积 `open_on_ready`；`stop_all_forwards` 返回超时隧道列表；托盘初始化失败时保留主窗口可见；
+  - 修复前端 `HostFormModal` 改字段作废旧测试、`SettingsFormModal` 偏好保存失败回滚与防慢覆盖、`TunnelFormModal` 切换模式重置 `gatewayPorts`、保存服务器保留 `compression` 未指定继承值。
+
 ## [0.1.42] - 2026-12-26
 
 ### Fixed

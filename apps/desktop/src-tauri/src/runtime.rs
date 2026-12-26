@@ -10,10 +10,10 @@ use std::{
 const STABLE_CONNECTION_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(crate) use crate::runtime_support::{
-    AppState, ForwardControl, StartTicket, StopSignal, SupervisorHealth, TunnelStatus,
-    cleanup_forwards, describe_exit, new_stop_signal, notify_stop_signal, now_unix_ms,
-    retry_message, running_status, status, statuses_by_name, stop_all_forwards, wait_stop_signal,
-    wait_until_ready,
+    ActiveTunnelMeta, AppState, ForwardControl, StartTicket, StopSignal, SupervisorHealth,
+    TunnelStatus, cleanup_forwards, describe_exit, new_stop_signal, notify_stop_signal,
+    now_unix_ms, retry_message, running_status, status, statuses_by_name, stop_all_forwards,
+    wait_stop_signal, wait_until_ready,
 };
 
 pub(crate) struct RuntimeStore<F> {
@@ -26,6 +26,7 @@ struct RuntimeEntry<F> {
     attempt: u32,
     reconnect_count: u32,
     open_on_ready: bool,
+    meta: Option<ActiveTunnelMeta>,
     phase: RuntimePhase<F>,
 }
 
@@ -76,6 +77,7 @@ impl<F> RuntimeStore<F> {
                 attempt: 0,
                 reconnect_count: 0,
                 open_on_ready: false,
+                meta: None,
                 phase: RuntimePhase::Stopped(None),
             });
         entry.desired = desired;
@@ -110,19 +112,10 @@ impl<F> RuntimeStore<F> {
                 desired: true,
                 attempt: 0,
                 reconnect_count: 0,
-                open_on_ready: request_open,
+                open_on_ready: false,
+                meta: None,
                 phase: RuntimePhase::Stopped(None),
             });
-        if set_desired
-            && matches!(
-                entry.phase,
-                RuntimePhase::Paused { .. } | RuntimePhase::Error(_) | RuntimePhase::Stopped(_)
-            )
-        {
-            entry.attempt = 0;
-            entry.reconnect_count = 0;
-        }
-        entry.open_on_ready |= request_open;
         if !entry.desired
             || matches!(
                 entry.phase,
@@ -133,6 +126,16 @@ impl<F> RuntimeStore<F> {
         {
             return None;
         }
+        if set_desired
+            && matches!(
+                entry.phase,
+                RuntimePhase::Paused { .. } | RuntimePhase::Error(_) | RuntimePhase::Stopped(_)
+            )
+        {
+            entry.attempt = 0;
+            entry.reconnect_count = 0;
+        }
+        entry.open_on_ready |= request_open;
         let generation = self.next_generation;
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -234,6 +237,7 @@ impl<F> RuntimeStore<F> {
                 attempt: 0,
                 reconnect_count: 0,
                 open_on_ready: false,
+                meta: None,
                 phase: RuntimePhase::Stopped(None),
             });
         if matches!(
@@ -431,3 +435,7 @@ use queries::schedule_or_error;
 #[cfg(test)]
 #[path = "runtime_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "runtime_ownership_tests.rs"]
+mod ownership_tests;

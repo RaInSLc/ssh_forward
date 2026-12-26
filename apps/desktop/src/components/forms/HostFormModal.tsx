@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { AuthType, Host, HostForm } from "../../types";
 import { Field, Modal } from "../Modal";
@@ -14,11 +14,15 @@ export function HostFormModal({ editing, form, setForm, hosts, advancedMode,
 }) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const testRequestIdRef = useRef(0);
   const patch = (value: Partial<HostForm>) => {
+    testRequestIdRef.current += 1;
     setTestResult(null);
     setForm({ ...form, ...value });
   };
   const testConnection = async () => {
+    const requestId = testRequestIdRef.current + 1;
+    testRequestIdRef.current = requestId;
     setTesting(true);
     setTestResult(null);
     try {
@@ -44,11 +48,11 @@ export function HostFormModal({ editing, form, setForm, hosts, advancedMode,
         input,
         originalName: editing,
       });
-      setTestResult({ ok: true, text: message });
+      if (requestId === testRequestIdRef.current) setTestResult({ ok: true, text: message });
     } catch (err) {
-      setTestResult({ ok: false, text: String(err) });
+      if (requestId === testRequestIdRef.current) setTestResult({ ok: false, text: String(err) });
     } finally {
-      setTesting(false);
+      if (requestId === testRequestIdRef.current) setTesting(false);
     }
   };
   return <Modal title={editing ? "编辑服务器" : "添加服务器"} close={close}>

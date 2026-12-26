@@ -42,6 +42,17 @@ fn clean(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.trim().is_empty())
 }
 
+fn is_shell_exec_restricted(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    [
+        "exec request failed",
+        "this account is restricted",
+        "forwarding only",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 fn same_connection_identity(existing: &Host, draft: &HostDraft) -> bool {
     existing.hostname == draft.hostname.trim()
         && existing.port == draft.port
@@ -131,6 +142,12 @@ fn test_host_connection_sync(
         ))
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if is_shell_exec_restricted(&stderr) {
+            return Err(
+                "连接认证成功，但远端禁止执行 shell 命令（仅允许端口转发的账号仍可正常使用隧道）"
+                    .into(),
+            );
+        }
         let detail = if stderr.is_empty() {
             "SSH 返回非零退出码".into()
         } else {

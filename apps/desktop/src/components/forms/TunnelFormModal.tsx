@@ -20,7 +20,8 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
     && parseBrowserAccess(form.browserPath) === null;
   const browserHostUnsupported = local && !isBrowserLoopbackHost(form.localHost);
   const mode = (kind: TunnelType, title: string, detail: string) => <button type="button"
-    className={`mode-btn ${form.kind === kind ? "active" : ""}`} onClick={() => patch({ kind })}>
+    className={`mode-btn ${form.kind === kind ? "active" : ""}`}
+    onClick={() => patch(form.kind === kind ? { kind } : { kind, gatewayPorts: false })}>
     <strong>{title}</strong><small>{detail}</small></button>;
   return <Modal title={editing ? "编辑 Tunnel" : "新建 Tunnel"} close={close}>
     <form onSubmit={save} onKeyDown={(event) => {

@@ -57,6 +57,7 @@ impl Fixture {
             })),
             last_known_config: Arc::new(Mutex::new(None)),
             config_seen_on_disk: Arc::new(AtomicBool::new(false)),
+            tray_ready: Arc::new(AtomicBool::new(false)),
         };
         Self { directory, state }
     }

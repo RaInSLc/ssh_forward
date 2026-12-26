@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { hostKeyPolicyLabels } from "../../appDefaults";
 import type { AppPreferences, HostKeyPolicy, SettingsForm, SshConfigHostCandidate } from "../../types";
@@ -18,23 +18,42 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
   const [importCandidates, setImportCandidates] = useState<SshConfigHostCandidate[]>([]);
   const [toolsMessage, setToolsMessage] = useState("");
   const [toolsBusy, setToolsBusy] = useState(false);
+  const prefsDirtyRef = useRef(false);
+  const prefsRequestIdRef = useRef(0);
 
   useEffect(() => {
+    const requestId = ++prefsRequestIdRef.current;
     void invoke<AppPreferences>("get_app_preferences")
-      .then((loaded) => { if (loaded) setPrefs(loaded); })
+      .then((loaded) => {
+        if (loaded && !prefsDirtyRef.current && requestId === prefsRequestIdRef.current) setPrefs(loaded);
+      })
       .catch(() => { /* 测试或受限环境下保持默认值 */ });
   }, []);
 
   const updateAppPref = async (patch: Partial<AppPreferences>) => {
+    const previous = prefs;
     const next = { ...prefs, ...patch };
+    prefsDirtyRef.current = true;
+    const requestId = ++prefsRequestIdRef.current;
     setPrefs(next);
     setPrefsMessage("");
     try {
       const saved = await invoke<AppPreferences>("save_app_preferences", { prefs: next });
+      if (requestId !== prefsRequestIdRef.current) return;
       if (saved) setPrefs(saved);
+      prefsDirtyRef.current = false;
       setPrefsMessage("桌面运行偏好已保存");
     } catch (err) {
+      if (requestId !== prefsRequestIdRef.current) return;
+      setPrefs(previous);
+      prefsDirtyRef.current = false;
       setPrefsMessage(`保存桌面偏好失败：${String(err)}`);
+      const rereadId = ++prefsRequestIdRef.current;
+      void invoke<AppPreferences>("get_app_preferences")
+        .then((loaded) => {
+          if (loaded && !prefsDirtyRef.current && rereadId === prefsRequestIdRef.current) setPrefs(loaded);
+        })
+        .catch(() => { /* 重读失败时保留回滚后的快照 */ });
     }
   };
 

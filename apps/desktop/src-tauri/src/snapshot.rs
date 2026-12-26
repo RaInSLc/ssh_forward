@@ -26,10 +26,10 @@ pub(crate) struct Snapshot {
     config_generation: u64,
 }
 
-/// 读取当前激活路径的配置，防止既有配置文件消失时静默退化为空配置。
+/// 读取当前激活路径的配置，防止既有配置文件消失时静默退化为空配置；
+/// 若外部工具（如 CLI 或文本编辑器）修改了文件内容，自动递增 `config_generation` 使旧界面请求失效。
 pub(crate) fn load_active_config(state: &AppState) -> Result<(PathBuf, Config, u64), String> {
     let path_guard = state.config_path.lock().map_err(|_| "配置路径锁不可用")?;
-    let generation = state.config_generation.load(Ordering::Acquire);
     let path = path_guard.clone();
     drop(path_guard);
     if !path.exists() && state.config_seen_on_disk.load(Ordering::Acquire) {
@@ -42,9 +42,20 @@ pub(crate) fn load_active_config(state: &AppState) -> Result<(PathBuf, Config, u
     if path.exists() {
         state.config_seen_on_disk.store(true, Ordering::Release);
     }
+    let mut external_changed = false;
     if let Ok(mut cached) = state.last_known_config.lock() {
+        if let Some(prev) = cached.as_ref()
+            && serde_json::to_string(prev).ok() != serde_json::to_string(&config).ok()
+        {
+            external_changed = true;
+        }
         *cached = Some(config.clone());
     }
+    let generation = if external_changed {
+        state.config_generation.fetch_add(1, Ordering::AcqRel) + 1
+    } else {
+        state.config_generation.load(Ordering::Acquire)
+    };
     Ok((path, config, generation))
 }
 

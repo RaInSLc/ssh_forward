@@ -149,16 +149,18 @@ function UtilityActions({ model, props, compact = false }: {
 function ErrorDetails({ model, props, compact = false }: {
   model: TunnelPresentation; props: Props; compact?: boolean;
 }) {
-  if (!model.status.message) return null;
-  if (compact) return <div className="table-error-hint">{model.status.message}
-    <button type="button" className="error-action-btn" onClick={() => void props.diagnostics(model.tunnel.name)}>
-      查看诊断日志</button></div>;
-  return <div className="error-box"><p className="error-text">{model.status.message}</p>
-    <div className="error-actions"><button type="button" className="error-action-btn"
+  const drift = model.status.configDrift;
+  const text = [drift, model.status.message].filter(Boolean).join("\n");
+  if (!text) return null;
+  if (compact) return <div className="table-error-hint">{text}
+    {model.status.message && <button type="button" className="error-action-btn" onClick={() => void props.diagnostics(model.tunnel.name)}>
+      查看诊断日志</button>}</div>;
+  return <div className="error-box"><p className="error-text">{text}</p>
+    {model.status.message && <div className="error-actions"><button type="button" className="error-action-btn"
       onClick={() => void props.diagnostics(model.tunnel.name)}>查看诊断日志</button>
       {model.host && <button type="button" className="error-action-btn"
         onClick={() => props.editHost(model.host!)}>去修改服务器“{model.host.name}”的设置</button>}
-    </div></div>;
+    </div>}</div>;
 }
 
 function TableRow({ tunnel, props }: { tunnel: Tunnel; props: Props }) {

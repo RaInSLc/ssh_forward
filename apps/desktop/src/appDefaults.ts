@@ -1,4 +1,77 @@
-import type { HostForm, Settings, SettingsForm, Theme, TunnelForm, ViewMode } from "./types";
+import type { Host, HostForm, Settings, SettingsForm, Theme, Tunnel, TunnelForm, ViewMode } from "./types";
+
+export const tunnelFormFrom = (tunnel: Tunnel, hostName: string, nameOverride?: string): TunnelForm => ({
+  name: nameOverride ?? tunnel.name,
+  hostName,
+  kind: tunnel.type ?? "local",
+  localHost: tunnel.local.host,
+  localPort: tunnel.local.port,
+  remoteHost: tunnel.remote?.host ?? "127.0.0.1",
+  remotePort: tunnel.remote?.port ?? 8888,
+  gatewayPorts: tunnel.gateway_ports ?? false,
+  autoStart: tunnel.auto_start ?? false,
+  autoReconnect: tunnel.auto_reconnect ?? true,
+  autoOpenBrowser: tunnel.auto_open_browser ?? false,
+  browserPath: tunnel.browser_path ?? "",
+  enabled: tunnel.enabled ?? true,
+  customOptionsText: (tunnel.custom_options ?? []).join("\n"),
+});
+
+export const buildHostInput = (
+  hostForm: HostForm,
+  advancedMode: boolean,
+  original?: Host,
+) => {
+  const options = hostForm.customOptionsText
+    .split("\n")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return {
+    name: hostForm.name,
+    hostname: hostForm.hostname,
+    port: Number(hostForm.port),
+    username: hostForm.username,
+    authType: hostForm.authType,
+    password: hostForm.password || null,
+    privateKey: hostForm.privateKey || null,
+    jumpHostId: advancedMode ? hostForm.jumpHostId || null : original?.jump_host_id ?? null,
+    proxyCommand: advancedMode ? hostForm.proxyCommand || null : original?.proxy_command ?? null,
+    identitiesOnly: advancedMode ? hostForm.identitiesOnly : original?.identities_only ?? true,
+    certificateFile: advancedMode ? hostForm.certificateFile || null : original?.certificate_file ?? null,
+    compression: advancedMode
+      ? (original?.compression === undefined && !hostForm.compression ? null : hostForm.compression)
+      : (original?.compression ?? null),
+    customOptions: advancedMode
+      ? (options.length ? options : null)
+      : original?.custom_options?.length ? original.custom_options : null,
+    enabled: hostForm.enabled,
+  };
+};
+
+export const buildTunnelInput = (tunnelForm: TunnelForm) => {
+  const kind = tunnelForm.kind;
+  const dynamic = kind === "dynamic";
+  const options = tunnelForm.customOptionsText
+    .split("\n")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return {
+    name: tunnelForm.name,
+    hostName: tunnelForm.hostName,
+    kind,
+    localHost: tunnelForm.localHost,
+    localPort: Number(tunnelForm.localPort),
+    remoteHost: dynamic ? null : tunnelForm.remoteHost,
+    remotePort: dynamic ? null : Number(tunnelForm.remotePort),
+    gatewayPorts: tunnelForm.gatewayPorts,
+    customOptions: options.length ? options : null,
+    autoStart: tunnelForm.autoStart,
+    autoReconnect: tunnelForm.autoReconnect,
+    autoOpenBrowser: kind !== "local" ? false : tunnelForm.autoOpenBrowser,
+    browserPath: kind !== "local" ? null : tunnelForm.browserPath.trim() || null,
+    enabled: tunnelForm.enabled,
+  };
+};
 
 export const repositoryUrl = "https://github.com/RaInSLc/ssh_forward";
 

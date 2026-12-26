@@ -345,3 +345,23 @@ fn interactive_ssh_arguments_omit_batch_and_forwarding_and_never_leak_passwords(
     );
     assert_eq!(args.last().map(String::as_str), Some("alice@example.test"));
 }
+
+#[test]
+fn dual_stack_localhost_reports_listening_ip_and_bind_error() {
+    let host = sample_host();
+    let mut tunnel = sample_tunnel(&host.id);
+    tunnel.local = Endpoint::localhost(18080);
+    let mut diagnostics = crate::logging::Diagnostics::new(None);
+    diagnostics.expect_forward(&tunnel);
+    diagnostics.record("debug1: Local forwarding listening on 127.0.0.1 port 18080.");
+    diagnostics.record("bind [::1]:18080: Cannot assign requested address");
+    assert!(diagnostics.local_forward_confirmed());
+    assert_eq!(
+        diagnostics.local_listening_ips(),
+        vec!["127.0.0.1".parse::<std::net::IpAddr>().unwrap()]
+    );
+    assert_eq!(
+        diagnostics.local_bind_error().as_deref(),
+        Some("bind [::1]:18080: Cannot assign requested address")
+    );
+}

@@ -101,52 +101,96 @@ fn format_health_report(
     status: Option<&TunnelStatus>,
     probe_http: bool,
 ) -> String {
+    let state_name = status.map_or("stopped", |item| item.state.as_str());
+    let target_host = config.hosts.iter().find(|host| host.id == tunnel.host_id);
+    let jump_host = target_host
+        .and_then(|host| host.jump_host_id.as_deref())
+        .and_then(|jump_id| config.hosts.iter().find(|host| host.id == jump_id));
     let mut lines = vec![
         format!("=== 隧道健康检查：{} ===", tunnel.name),
+        "[路由与解析]".into(),
         format!("类型：{}", tunnel_type_label(tunnel.kind)),
         format!("路由路径：{}", format_tunnel_route(config, tunnel)),
+        "".into(),
+        "[运行状态与配置一致性]".into(),
+        format!("运行状态：{state_name}"),
     ];
-    let state_name = status.map_or("stopped", |item| item.state.as_str());
-    lines.push(format!("运行状态：{state_name}"));
-    if let Some(item) = status
-        && let Some(message) = item
+    if let Some(item) = status {
+        if let Some(message) = item
             .message
             .as_deref()
             .filter(|text| !text.trim().is_empty())
-    {
-        let label = if state_name == "running" {
-            "通道告警"
-        } else {
-            "状态说明"
-        };
-        lines.push(format!("{label}：{}", message.trim()));
+        {
+            let label = if state_name == "running" {
+                "通道告警"
+            } else {
+                "状态说明"
+            };
+            lines.push(format!("{label}：{}", message.trim()));
+        }
+        if let Some(drift) = item
+            .config_drift
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+        {
+            lines.push(format!("配置一致性：{drift}"));
+        }
     }
+    lines.push("".into());
+    lines.push("[分段验证证据]".into());
+    let policy = format!("{:?}", config.settings.host_key_policy);
+    let auth_summary = match (jump_host, target_host) {
+        (Some(jump), Some(target)) => format!(
+            "跳板机({}: {:?}) -> 目标机({}: {:?})，策略 {}",
+            jump.name, jump.auth.kind, target.name, target.auth.kind, policy
+        ),
+        (None, Some(target)) => format!(
+            "目标机({}: {:?})，策略 {}",
+            target.name, target.auth.kind, policy
+        ),
+        _ => format!("未知服务器，策略 {}", policy),
+    };
+    lines.push(format!("SSH 认证与指纹：{auth_summary}"));
     match tunnel.kind {
         TunnelType::Remote => {
             let remote_ep = tunnel.remote.as_ref().map_or_else(
                 || "未配置".into(),
                 |remote| format!("{}:{}", remote.host, remote.port),
             );
-            lines.push(format!(
-                "端口监听：由远端 SSH 服务端监听 {remote_ep}，本机不监听该端口"
-            ));
+            let listen_note = if state_name == "running" {
+                format!("由远端 SSH 服务端监听 {remote_ep}（已收到绑定确认），本机不监听该端口")
+            } else {
+                format!("未验证远端监听（隧道未运行，预期由远端监听 {remote_ep}）")
+            };
+            lines.push(format!("端口监听归属：{listen_note}"));
+            lines.push("业务层探测：未发送应用层请求".into());
         }
         TunnelType::Local | TunnelType::Dynamic => {
             let probe_addr = local_probe_addr(&tunnel.local.host, tunnel.local.port);
             if state_name != "running" {
-                lines.push("本地端口监听：隧道未运行（跳过端口探测，避免误判其它进程占用）".into());
+                lines.push(
+                    "本地端口监听归属：隧道未运行（跳过端口探测，避免误判其它进程占用）".into(),
+                );
+                lines.push("业务层探测：未发送应用层请求".into());
             } else {
                 match connect_local(probe_addr) {
                     Ok(mut stream) => {
-                        lines.push(format!("本地端口监听：正常（已连通 {}）", probe_addr));
+                        lines.push(format!("本地端口监听归属：正常（已连通 {}）", probe_addr));
                         if probe_http {
-                            lines.push(format!("HTTP 只读探测：{}", probe_http_head(&mut stream)));
+                            lines.push(format!(
+                                "业务层探测（HTTP 只读）：{}",
+                                probe_http_head(&mut stream)
+                            ));
                         } else {
-                            lines.push("仅验证本地端口连通性，未发送应用层请求".into());
+                            lines.push("业务层探测：仅验证本地端口连通性，未发送应用层请求".into());
                         }
                     }
                     Err(error) => {
-                        lines.push(format!("本地端口监听：未连通（{}：{error}）", probe_addr));
+                        lines.push(format!(
+                            "本地端口监听归属：未连通（{}：{error}）",
+                            probe_addr
+                        ));
+                        lines.push("业务层探测：未发送应用层请求".into());
                     }
                 }
             }
@@ -289,156 +333,5 @@ pub(crate) fn remove_tunnel_logs(config_path: &Path, tunnel_id: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("ssh-forward-main-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn reads_last_two_hundred_lines() {
-        let dir = temp_dir("tail");
-        let path = dir.join("tunnel.log");
-        let content: String = (0..10_000).map(|i| format!("line-{i:04}\n")).collect();
-        std::fs::write(&path, content).unwrap();
-        let tail = read_log_tail(&path).unwrap();
-        let lines: Vec<_> = tail.lines().collect();
-        assert_eq!(lines.len(), DIAGNOSTIC_LINE_LIMIT);
-        assert_eq!(lines.first(), Some(&"line-9800"));
-        assert_eq!(lines.last(), Some(&"line-9999"));
-    }
-
-    #[test]
-    fn reads_log_tail_after_window_growth() {
-        let dir = temp_dir("growth");
-        let path = dir.join("tunnel.log");
-        let payload = "x".repeat(1020);
-        let content: String = (0..80).map(|i| format!("{i:02}-{payload}\n")).collect();
-        assert_eq!(content.len(), 80 * 1024);
-        std::fs::write(&path, content).unwrap();
-        let tail = read_log_tail(&path).unwrap();
-        let lines: Vec<_> = tail.lines().collect();
-        assert_eq!(lines.len(), 80);
-        assert!(lines.first().unwrap().starts_with("00-"));
-        assert!(lines.last().unwrap().starts_with("79-"));
-    }
-
-    #[test]
-    fn removes_current_and_rotated_logs() {
-        let dir = temp_dir("cleanup");
-        let config = dir.join("config.json");
-        let log = tunnel_log_path(&config, "tunnel-id");
-        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-        std::fs::write(&log, "current").unwrap();
-        std::fs::write(rotated_log_path(&log), "rotated").unwrap();
-        remove_tunnel_logs(&config, "tunnel-id");
-        assert!(!log.exists());
-        assert!(!rotated_log_path(&log).exists());
-    }
-
-    #[test]
-    fn tail_does_not_split_multibyte_characters() {
-        let dir = temp_dir("multibyte");
-        let path = dir.join("tunnel.log");
-        let content: String = (0..6000).map(|i| format!("日志-{i:04}\n")).collect();
-        std::fs::write(&path, content).unwrap();
-        let tail = read_log_tail(&path).unwrap();
-        assert!(!tail.contains('\u{FFFD}'));
-        assert_eq!(tail.lines().last(), Some("日志-5999"));
-    }
-
-    #[test]
-    fn missing_log_has_no_tail() {
-        assert!(read_log_tail(&temp_dir("missing").join("missing.log")).is_none());
-    }
-
-    #[test]
-    fn formats_jump_and_remote_tunnel_routes() {
-        let mut config = Config::default();
-        let jump = Host {
-            id: "jump-1".into(),
-            name: "bastion".into(),
-            hostname: "10.0.0.1".into(),
-            port: 22,
-            username: "ops".into(),
-            auth: ssh_forward_config::Auth::default(),
-            jump_host_id: None,
-            proxy_command: None,
-            identities_only: None,
-            certificate_file: None,
-            compression: None,
-            custom_options: vec![],
-            enabled: true,
-        };
-        let target = Host {
-            id: "target-1".into(),
-            name: "app".into(),
-            hostname: "10.0.1.2".into(),
-            port: 2222,
-            username: "app".into(),
-            auth: ssh_forward_config::Auth::default(),
-            jump_host_id: Some("jump-1".into()),
-            proxy_command: None,
-            identities_only: None,
-            certificate_file: None,
-            compression: None,
-            custom_options: vec![],
-            enabled: true,
-        };
-        config.hosts = vec![jump, target];
-        let local_tunnel = Tunnel {
-            id: "t-local".into(),
-            name: "web".into(),
-            kind: TunnelType::Local,
-            host_id: "target-1".into(),
-            local: ssh_forward_config::Endpoint {
-                host: "127.0.0.1".into(),
-                port: 8080,
-            },
-            remote: Some(ssh_forward_config::Endpoint {
-                host: "127.0.0.1".into(),
-                port: 80,
-            }),
-            gateway_ports: false,
-            custom_options: vec![],
-            auto_start: false,
-            auto_reconnect: true,
-            auto_open_browser: false,
-            browser_path: None,
-            enabled: true,
-        };
-        let local_route = format_tunnel_route(&config, &local_tunnel);
-        assert!(local_route.contains("跳板机(bastion (10.0.0.1:22))"));
-        assert!(local_route.contains("目标机(app (10.0.1.2:2222))"));
-        assert!(local_route.contains("由目标机"));
-
-        let mut remote_tunnel = local_tunnel;
-        remote_tunnel.kind = TunnelType::Remote;
-        let remote_route = format_tunnel_route(&config, &remote_tunnel);
-        assert!(remote_route.contains("反向回传"));
-        assert!(remote_route.contains("由目标机返回本机"));
-    }
-
-    #[test]
-    fn http_head_probe_reads_status_line_without_body() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut req = [0u8; 128];
-            let _ = conn.read(&mut req);
-            let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecret");
-        });
-        let mut client = connect_local(addr).unwrap();
-        let result = probe_http_head(&mut client);
-        server.join().unwrap();
-        assert!(result.contains("HTTP/1.1 200 OK"));
-        assert!(!result.contains("secret"));
-    }
-}
+#[path = "diagnostics_tests.rs"]
+mod tests;

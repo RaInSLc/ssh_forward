@@ -24,7 +24,14 @@ fn stop_all_tunnels(app: &AppHandle) {
     };
     let state = state.inner().clone();
     // 停止可能等待 stderr 读取线程收尾，放到后台线程避免冻结托盘菜单与 UI。
-    std::thread::spawn(move || stop_all_forwards(&state));
+    std::thread::spawn(move || {
+        if let Err(timed_out) = stop_all_forwards(&state) {
+            eprintln!(
+                "stop_all_forwards timed out waiting for: {}",
+                timed_out.join(", ")
+            );
+        }
+    });
 }
 
 pub(crate) fn setup_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
