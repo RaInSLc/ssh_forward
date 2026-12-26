@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.47] - 2026-12-26
+
+### Fixed
+- **CI Vitest 并发资源收敛**：在 `apps/desktop/vitest.config.ts` 将 `maxWorkers` 限制为 `2` 并设置 `testTimeout: 15000`，消除 macOS ARM64 Runner 下 4 worker 并发启动 jsdom 导致的 `Verify frontend` 超时抖动。
+
 ## [0.1.46] - 2026-12-26
 
 ### Fixed

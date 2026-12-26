@@ -8,7 +8,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     pool: "threads",
-    maxWorkers: 4,
+    maxWorkers: 2,
+    testTimeout: 15000,
     include: ["src/**/*.test.{ts,tsx}"],
     // 不启用 globals：测试中显式 import vitest API，无需改动 tsconfig 的 types。
     globals: false,
