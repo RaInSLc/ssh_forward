@@ -274,6 +274,9 @@ fn commit_key_with_verifier(
         None => SaveCondition::MustNotExist,
     };
     save_with_condition(&path, &latest, condition).map_err(|error| error.to_string())?;
+    if let Ok(mut cached) = state.last_known_config.lock() {
+        *cached = Some(latest);
+    }
     state
         .config_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);

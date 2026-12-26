@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.50] - 2026-12-26
+
+### Fixed
+- **P1-4 回填基线锁定、自启重排保留约束与同路径全停保护**：拆出 `useSettingsSwitch.ts`（`App.tsx` 降至 450 行内），未编辑回填时同步更新路径/修订/设置基线并在首次编辑时锁定，保存前比对未编辑字段冲突，彻底消除“回填后再改超时并导入导致严格策略回退”；`requeue_for_current_generation` 与 `dispatch_pending` 强制携带并校验 `approved_auto_start` 核准摘要，且无关配置变更不重复触发在途自启重拨；全停后重选相同路径默认维持取消状态。
+- **P1-3 防止旧队列误杀手动实例、完整跳点健康检查与日志隔离**：`orchestration` 在 `AutoStart`/`Reconnect` 发现摘要不符或不符合自启时仅在无活跃实例时清除 `desired`，绝不误停刚手动启动的实例；`runtime::finish_stop` 补充兜底收敛无句柄运行项；`diagnostics` 还原运行实例完整 `target_hop`/`jump_hop` 并按 `owner_pid` 核验本地端口归属；`tunnel_log_path` 按配置路径哈希隔离同目录配置日志；`TunnelList` 按运行中实例类型统一复制前缀与按钮状态。
+- **P1-2 & 工程质量**：`key_provisioning` 提交后同步 `last_known_config`；`delete_tunnel` 仅对实际活跃实例提示已停止；清理 `tunnel_by_name` 与 `start_by_id` 未使用代码使 `cargo clippy --workspace -- -D warnings` 零警告通过；修复 `key_provisioning_commit_tests` 并行目录碰撞。
+
 ## [0.1.49] - 2026-12-26
 
 ### Fixed

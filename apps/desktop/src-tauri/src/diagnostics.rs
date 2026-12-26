@@ -74,7 +74,7 @@ fn build_tunnel_health_report(
 ) -> Result<String, String> {
     let (_, config, _) = crate::snapshot::load_active_config(state)?;
     let tunnel = crate::commands_support::find_tunnel(&config, id, name)?;
-    let (status, active_meta, matched_instance) = {
+    let (status, active_meta, matched_instance, owner_pid) = {
         let runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
         let matched = instance_id.is_none_or(|expected| {
             runtime
@@ -82,6 +82,9 @@ fn build_tunnel_health_report(
                 .into_iter()
                 .any(|item| item.tunnel_id == tunnel.id && item.instance_id == expected)
         });
+        let pid = runtime
+            .running(&tunnel.id)
+            .and_then(crate::runtime::ForwardControl::process_id);
         (
             runtime.status(&tunnel.id),
             runtime
@@ -89,6 +92,7 @@ fn build_tunnel_health_report(
                 .then(|| runtime.meta(&tunnel.id).cloned())
                 .flatten(),
             matched,
+            pid,
         )
     };
     if !matched_instance {
@@ -100,6 +104,7 @@ fn build_tunnel_health_report(
     if let Some(meta) = active_meta
         && !meta.same_route_in_config(tunnel, &config)
     {
+        effective_tunnel.host_id = meta.host_id.clone();
         effective_tunnel.kind = meta.kind;
         effective_tunnel.gateway_ports = meta.gateway_ports;
         effective_tunnel.local.host = meta.local_host.clone();
@@ -113,29 +118,55 @@ fn build_tunnel_health_report(
                     port,
                 });
         effective_config.settings.host_key_policy = meta.host_key_policy;
-        if let Some(target_hop) = &meta.target_hop
-            && let Some(host) = effective_config
-                .hosts
-                .iter_mut()
-                .find(|item| item.id == target_hop.id)
-        {
-            host.hostname = target_hop.hostname.clone();
-            host.port = target_hop.port;
-            host.username = target_hop.username.clone();
-            host.auth.kind = target_hop.auth_kind.clone();
-            host.auth.private_key = target_hop.private_key.clone();
-            host.jump_host_id = target_hop.jump_host_id.clone();
+        let apply_hop = |hosts: &mut Vec<Host>, hop: &crate::runtime::HostHopSummary| {
+            if let Some(existing) = hosts.iter_mut().find(|item| item.id == hop.id) {
+                existing.hostname = hop.hostname.clone();
+                existing.port = hop.port;
+                existing.username = hop.username.clone();
+                existing.auth.kind = hop.auth_kind.clone();
+                existing.auth.private_key = hop.private_key.clone();
+                existing.jump_host_id = hop.jump_host_id.clone();
+                existing.proxy_command = hop.proxy_command.clone();
+            } else {
+                hosts.push(Host {
+                    id: hop.id.clone(),
+                    name: format!("运行实例主机({})", hop.hostname),
+                    hostname: hop.hostname.clone(),
+                    port: hop.port,
+                    username: hop.username.clone(),
+                    auth: ssh_forward_config::Auth {
+                        kind: hop.auth_kind.clone(),
+                        private_key: hop.private_key.clone(),
+                        credential_id: None,
+                        encrypted_password: None,
+                    },
+                    jump_host_id: hop.jump_host_id.clone(),
+                    proxy_command: hop.proxy_command.clone(),
+                    identities_only: hop.identities_only,
+                    certificate_file: hop.certificate_file.clone(),
+                    compression: hop.compression,
+                    custom_options: hop.custom_options.clone(),
+                    enabled: true,
+                });
+            }
+        };
+        if let Some(target_hop) = &meta.target_hop {
+            apply_hop(&mut effective_config.hosts, target_hop);
+        }
+        if let Some(jump_hop) = &meta.jump_hop {
+            apply_hop(&mut effective_config.hosts, jump_hop);
         }
         drift_banner = Some(format!(
             "[运行实例与配置不一致]\n当前仍按运行中实例参数 ({}:{}) 检查；配置文件已修改，重启隧道后按新配置生效。\n",
             meta.local_host, meta.local_port
         ));
     }
-    let report = format_health_report(
+    let report = format_health_report_with_pid(
         &effective_config,
         &effective_tunnel,
         status.as_ref(),
         probe_http,
+        owner_pid,
     );
     Ok(match drift_banner {
         Some(banner) => format!("{banner}\n{report}"),
@@ -143,11 +174,22 @@ fn build_tunnel_health_report(
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn format_health_report(
     config: &Config,
     tunnel: &Tunnel,
     status: Option<&TunnelStatus>,
     probe_http: bool,
+) -> String {
+    format_health_report_with_pid(config, tunnel, status, probe_http, None)
+}
+
+fn format_health_report_with_pid(
+    config: &Config,
+    tunnel: &Tunnel,
+    status: Option<&TunnelStatus>,
+    probe_http: bool,
+    owner_pid: Option<u32>,
 ) -> String {
     let state_name = status.map_or("stopped", |item| item.state.as_str());
     let target_host = config.hosts.iter().find(|host| host.id == tunnel.host_id);
@@ -223,14 +265,28 @@ fn format_health_report(
             } else {
                 match connect_local(probe_addr) {
                     Ok(mut stream) => {
-                        lines.push(format!("本地端口监听归属：正常（已连通 {}）", probe_addr));
-                        if probe_http {
+                        let ownership_error = owner_pid.and_then(|pid| {
+                            crate::platform::verify_local_port_ownership(&[probe_addr], pid).err()
+                        });
+                        if let Some(err) = ownership_error {
                             lines.push(format!(
-                                "业务层探测（HTTP 只读）：{}",
-                                probe_http_head(&mut stream)
+                                "本地端口监听归属：异常（端口 {probe_addr} 虽可连通，但{err}）"
                             ));
+                            lines.push(
+                                "业务层探测：未发送应用层请求（端口非当前 SSH 实例持有）".into(),
+                            );
                         } else {
-                            lines.push("业务层探测：仅验证本地端口连通性，未发送应用层请求".into());
+                            lines.push(format!("本地端口监听归属：正常（已连通 {}）", probe_addr));
+                            if probe_http {
+                                lines.push(format!(
+                                    "业务层探测（HTTP 只读）：{}",
+                                    probe_http_head(&mut stream)
+                                ));
+                            } else {
+                                lines.push(
+                                    "业务层探测：仅验证本地端口连通性，未发送应用层请求".into(),
+                                );
+                            }
                         }
                     }
                     Err(error) => {

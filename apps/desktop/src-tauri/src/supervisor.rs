@@ -322,10 +322,29 @@ fn start_due_retries(state: &AppState, generation: u64) {
     }
 }
 
-pub(crate) fn requeue_for_current_generation(state: &AppState, id: String, source: StartSource) {
+pub(crate) fn requeue_for_current_generation(
+    state: &AppState,
+    id: String,
+    source: StartSource,
+    expected_meta: Option<ActiveTunnelMeta>,
+) {
     let generation = state.config_generation.load(Ordering::Acquire);
     let stop_epoch = state.stop_epoch.load(Ordering::Acquire);
-    enqueue_start(state, id, source, generation, stop_epoch, None);
+    let meta = expected_meta.or_else(|| approved_meta_for(state, &id));
+    if source == StartSource::AutoStart && meta.is_none() {
+        return;
+    }
+    enqueue_start(state, id, source, generation, stop_epoch, meta);
+}
+
+fn approved_meta_for(state: &AppState, id: &str) -> Option<ActiveTunnelMeta> {
+    let current_epoch = state.auto_start_epoch.load(Ordering::Acquire);
+    state.approved_auto_start.lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .filter(|(epoch, _)| *epoch == current_epoch)
+            .and_then(|(_, map)| map.get(id).cloned())
+    })
 }
 
 fn enqueue_start(
@@ -381,13 +400,17 @@ fn dispatch_pending(state: &AppState) {
         } else {
             continue;
         };
+        let meta = expected_meta.or_else(|| approved_meta_for(state, &id));
+        if source == StartSource::AutoStart && meta.is_none() {
+            continue;
+        }
         if let Some(handle) = spawn_start(
             state.clone(),
             id,
             source,
             effective_generation,
             stop_epoch,
-            expected_meta,
+            meta,
         ) {
             workers.push(handle);
         }

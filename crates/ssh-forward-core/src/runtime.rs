@@ -38,15 +38,27 @@ pub fn known_hosts_path(config_path: &Path) -> PathBuf {
     app_data_dir(config_path).join("known_hosts")
 }
 
-/// 单个隧道的诊断日志路径。
-///
-/// 以隧道 `id`（UUID）而非 `name` 命名。`name` 经 [`sanitize_file_stem`] 归一化后会把
-/// `web api` / `web:api` / `web_api` 折叠为同一个文件名，导致不同隧道互相覆盖日志；
-/// `id` 天然唯一，且只含十六进制字符与连字符，归一化不会改变它。
+fn config_path_tag(config_path: &Path) -> String {
+    let raw = config_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("config");
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in raw.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{:08x}", (hash & 0xffff_ffff) as u32)
+}
+
+/// 单个隧道的诊断日志路径（按配置文件身份 + 隧道 ID 隔离，避免同目录克隆配置互相覆盖或误删）。
 pub fn tunnel_log_path(config_path: &Path, tunnel_id: &str) -> PathBuf {
-    app_data_dir(config_path)
-        .join("logs")
-        .join(format!("tunnel-{}.log", sanitize_file_stem(tunnel_id)))
+    app_data_dir(config_path).join("logs").join(format!(
+        "cfg-{}-tunnel-{}.log",
+        config_path_tag(config_path),
+        sanitize_file_stem(tunnel_id)
+    ))
 }
 
 /// 把任意字符串归一化为安全的文件名主干。
@@ -146,12 +158,11 @@ mod tests {
 
     #[test]
     fn tunnel_log_path_is_derived_from_the_tunnel_id() {
-        let path = tunnel_log_path(Path::new("E:/app-data/config.json"), "tunnel-abc");
+        let path_a = tunnel_log_path(Path::new("E:/app-data/config.json"), "tunnel-abc");
+        let path_b = tunnel_log_path(Path::new("E:/app-data/other.json"), "tunnel-abc");
 
-        assert_eq!(
-            path,
-            PathBuf::from("E:/app-data/logs/tunnel-tunnel-abc.log")
-        );
+        assert!(path_a.to_string_lossy().ends_with("tunnel-tunnel-abc.log"));
+        assert_ne!(path_a, path_b);
     }
 
     /// 隧道名可含空格与冒号，归一化后极易撞车；`id` 是 UUID，归一化对它是恒等映射。
@@ -170,19 +181,18 @@ mod tests {
 
     #[test]
     fn for_tunnel_exposes_both_paths() {
-        let paths = RuntimePaths::for_tunnel(Path::new("E:/app-data/config.json"), "abc");
+        let config = Path::new("E:/app-data/config.json");
+        let paths = RuntimePaths::for_tunnel(config, "abc");
 
         assert_eq!(paths.known_hosts(), Path::new("E:/app-data/known_hosts"));
-        assert_eq!(
-            paths.log_path(),
-            Path::new("E:/app-data/logs/tunnel-abc.log")
-        );
+        assert_eq!(paths.log_path(), tunnel_log_path(config, "abc").as_path());
     }
 
     /// [`RuntimePaths::options`] 必须把两个路径都填上——它是防止壳层遗漏的唯一入口。
     #[test]
     fn options_always_carry_known_hosts_and_a_log_path() {
-        let paths = RuntimePaths::for_tunnel(Path::new("E:/app-data/config.json"), "abc");
+        let config = Path::new("E:/app-data/config.json");
+        let paths = RuntimePaths::for_tunnel(config, "abc");
 
         let options = paths.options();
 
@@ -192,7 +202,7 @@ mod tests {
         );
         assert_eq!(
             options.log_path,
-            Some(Path::new("E:/app-data/logs/tunnel-abc.log"))
+            Some(tunnel_log_path(config, "abc").as_path())
         );
     }
 

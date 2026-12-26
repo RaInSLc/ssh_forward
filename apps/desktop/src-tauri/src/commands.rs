@@ -96,6 +96,13 @@ pub(crate) fn set_config_path(
         return Err("切换配置文件前必须停止所有 Tunnel".into());
     }
     save_config_path(&app, &candidate)?;
+    let same_path_cancelled = *path_guard == candidate
+        && state
+            .auto_start_cancelled_epoch
+            .load(std::sync::atomic::Ordering::Acquire)
+            == state
+                .auto_start_epoch
+                .load(std::sync::atomic::Ordering::Acquire);
     let generation = state
         .config_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
@@ -104,6 +111,11 @@ pub(crate) fn set_config_path(
         .auto_start_epoch
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
         + 1;
+    if same_path_cancelled {
+        state
+            .auto_start_cancelled_epoch
+            .store(new_epoch, std::sync::atomic::Ordering::Release);
+    }
     state
         .config_seen_on_disk
         .store(true, std::sync::atomic::Ordering::Release);
@@ -295,8 +307,12 @@ pub(crate) async fn delete_tunnel(
                 let tunnel = find_tunnel(config, id.as_deref(), &name)?;
                 let tid = tunnel.id.clone();
                 let current_name = tunnel.name.clone();
+                let was_active = state
+                    .runtime
+                    .lock()
+                    .is_ok_and(|runtime| runtime.is_active(&tid));
                 stop_by_id(&state, &tid, None)?;
-                stopped = true;
+                stopped = was_active;
                 remove_tunnel_in_config(config, &current_name)
                     .map_err(|error| error.to_string())?;
                 Ok((tid, path.to_path_buf()))

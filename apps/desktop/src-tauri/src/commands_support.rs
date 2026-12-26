@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ssh_forward_config::{Config, ConfigLock, Host, Tunnel};
 
@@ -143,20 +143,6 @@ pub(crate) fn ensure_host_has_no_active_tunnels(
         "请先停止该服务器关联的 Tunnel 再{action}：{}",
         names.join("、")
     ))
-}
-
-pub(crate) fn tunnel_by_name(
-    state: &AppState,
-    name: &str,
-) -> Result<(PathBuf, Config, Tunnel), String> {
-    let (path, config, _) = crate::snapshot::load_active_config(state)?;
-    let tunnel = config
-        .tunnels
-        .iter()
-        .find(|item| item.name == name)
-        .cloned()
-        .ok_or("未找到 Tunnel")?;
-    Ok((path, config, tunnel))
 }
 
 pub(crate) fn stop_by_id(

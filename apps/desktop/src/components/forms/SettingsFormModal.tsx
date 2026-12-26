@@ -79,7 +79,7 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
       if (scanId !== scanRequestIdRef.current) return;
       setToolsMessage(String(err));
     } finally {
-      setToolsBusy(false);
+      if (scanId === scanRequestIdRef.current) setToolsBusy(false);
     }
   };
 

@@ -201,8 +201,8 @@ describe("P1-4 / P1-5 前端防竞态回归", () => {
     fireEvent.click(screen.getByRole("button", { name: "导入" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_host", expect.anything()));
     fireEvent.click(screen.getByRole("button", { name: "保存全局设置" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_settings",
-      expect.objectContaining({ expectedGeneration: 1 })));
+    await screen.findByText(/策略或其他设置已在外部变更/);
+    expect(invoke).not.toHaveBeenCalledWith("save_settings", expect.anything());
   });
 
   it("同窗口从甲切到乙并外部改乙为严格策略后导入主机，旧设置草稿仍以旧修订提交而被拒", async () => {
@@ -238,8 +238,8 @@ describe("P1-4 / P1-5 前端防竞态回归", () => {
     fireEvent.click(screen.getByRole("button", { name: "导入" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_host", expect.anything()));
     fireEvent.click(screen.getByRole("button", { name: "保存全局设置" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_settings",
-      expect.objectContaining({ expectedPath: "D:/b.json", expectedGeneration: 2 })));
+    await screen.findByText(/策略或其他设置已在外部变更/);
+    expect(invoke).not.toHaveBeenCalledWith("save_settings", expect.anything());
   });
 
   it("同窗口从甲切到乙且无外部修改时，编辑超时并导入主机后可携带新修订保存", async () => {
@@ -271,5 +271,60 @@ describe("P1-4 / P1-5 前端防竞态回归", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存全局设置" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_settings",
       expect.objectContaining({ expectedPath: "D:/b.json", expectedGeneration: 3 })));
+  });
+
+  it("未编辑设置被轮询回填后仅改超时，外部恢复严格策略并导入主机时拒绝覆盖", async () => {
+    const strictSnap = (gen: number) => ({
+      ...makeSnapshot("D:/b.json", 48, gen),
+      config: { ...makeSnapshot("D:/b.json", 48, gen).config, settings: { ...makeSnapshot("D:/b.json", 48, gen).config.settings, host_key_policy: "strict" as const } },
+    });
+    const acceptSnap = makeSnapshot("D:/b.json", 48, 3);
+    let snapIdx = 0;
+    const seq = [strictSnap(2), acceptSnap, strictSnap(4), strictSnap(5)];
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_app_preferences") return Promise.resolve({ closeToTray: true, autoLaunch: false });
+      if (command === "get_snapshot") {
+        const s = seq[Math.min(snapIdx, seq.length - 1)];
+        snapIdx += 1;
+        return Promise.resolve(s);
+      }
+      if (command === "import_ssh_config_hosts") return Promise.resolve([{ name: "h3", hostname: "10.0.0.7", port: 22, username: "ops" }]);
+      return Promise.resolve(undefined);
+    });
+    render(<App />);
+    await screen.findByText("server");
+    fireEvent.click(screen.getByRole("button", { name: "全局网络与保活设置" }));
+    // 轮询 1：未编辑状态回填为 accept_new (gen 3)
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect((screen.getByLabelText(/主机密钥校验策略/) as HTMLSelectElement).value).toBe("accept_new"));
+    // 用户仅修改超时
+    fireEvent.change(screen.getByLabelText("连接超时时间 (ConnectTimeout，秒)"), { target: { value: "13" } });
+    // 轮询 2：外部恢复为 strict (gen 4)
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(snapIdx).toBeGreaterThanOrEqual(3));
+    // 导入主机后，不应把修订推进到 5 去覆盖 strict
+    fireEvent.click(screen.getByRole("button", { name: "从 ~/.ssh/config 导入" }));
+    await screen.findByRole("button", { name: "导入" });
+    fireEvent.click(screen.getByRole("button", { name: "导入" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_host", expect.anything()));
+    fireEvent.click(screen.getByRole("button", { name: "保存全局设置" }));
+    await screen.findByText(/策略或其他设置已在外部变更/);
+    expect(invoke).not.toHaveBeenCalledWith("save_settings", expect.anything());
+  });
+
+  it("初读完成前打开设置且未编辑，回填后可直接点击保存", async () => {
+    const firstSnap = deferred<ReturnType<typeof makeSnapshot>>();
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_app_preferences") return Promise.resolve({ closeToTray: true, autoLaunch: false });
+      if (command === "get_snapshot") return firstSnap.promise;
+      return Promise.resolve(undefined);
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "全局网络与保活设置" }));
+    await act(async () => { firstSnap.resolve(makeSnapshot("D:/first.json", 32, 1)); });
+    await waitFor(() => expect((screen.getByLabelText("配置文件路径") as HTMLInputElement).value).toBe("D:/first.json"));
+    fireEvent.click(screen.getByRole("button", { name: "保存全局设置" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_settings",
+      expect.objectContaining({ expectedPath: "D:/first.json", expectedGeneration: 1 })));
   });
 });

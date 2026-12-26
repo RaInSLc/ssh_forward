@@ -18,11 +18,13 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
         let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../target/key-commit-tests")
             .join(format!(
-                "{}-{}",
+                "{}-{}-{}",
                 std::process::id(),
+                TEST_SEQ.fetch_add(1, Ordering::Relaxed),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
@@ -75,7 +77,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.directory).unwrap();
+        let _ = fs::remove_dir_all(&self.directory);
     }
 }
 

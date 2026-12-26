@@ -15,23 +15,6 @@ pub(crate) enum StartSource {
     Reconnect,
 }
 
-pub(crate) fn start_by_id(
-    state: &AppState,
-    tunnel_id: &str,
-    source: StartSource,
-    expected_generation: Option<u64>,
-    expected_stop_epoch: Option<u64>,
-) -> Result<(), String> {
-    start_by_id_verified(
-        state,
-        tunnel_id,
-        source,
-        expected_generation,
-        expected_stop_epoch,
-        None,
-    )
-}
-
 pub(crate) fn start_by_id_verified(
     state: &AppState,
     tunnel_id: &str,
@@ -56,21 +39,26 @@ pub(crate) fn start_by_id_verified(
     if stop_epoch_changed(state, stop_epoch) {
         return stop_cancelled(source);
     }
-    if generation_changed(state, expected_generation) {
-        requeue_stale_source(state, tunnel_id, source);
-        return stale_generation(source);
-    }
     let tunnel = config
         .tunnels
         .iter()
         .find(|item| item.id == tunnel_id)
-        .cloned()
-        .ok_or("未找到 Tunnel")?;
+        .cloned();
+    let unrelated_bump = tunnel.as_ref().is_some_and(|item| {
+        source != StartSource::Manual
+            && expected_meta.is_some_and(|meta| meta.same_route_in_config(item, &config))
+    });
+    if generation_changed(state, expected_generation) && !unrelated_bump {
+        requeue_stale_source(state, tunnel_id, source, expected_meta.cloned());
+        return stale_generation(source);
+    }
+    let tunnel = tunnel.ok_or("未找到 Tunnel")?;
     if let Some(expected) = expected_meta
         && !expected.same_route_in_config(&tunnel, &config)
     {
         if source != StartSource::Manual
             && let Ok(mut runtime) = state.runtime.lock()
+            && !runtime.is_active(tunnel_id)
         {
             runtime.set_desired(tunnel_id, false);
         }
@@ -90,7 +78,9 @@ pub(crate) fn start_by_id_verified(
         }
     }
     if !source_is_eligible(&config, &tunnel, source) {
-        if let Ok(mut runtime) = state.runtime.lock() {
+        if let Ok(mut runtime) = state.runtime.lock()
+            && !runtime.is_active(tunnel_id)
+        {
             runtime.set_desired(tunnel_id, false);
         }
         return Ok(());
@@ -99,7 +89,9 @@ pub(crate) fn start_by_id_verified(
     let mut route_changed_on_reconnect = false;
     let start = {
         let mut runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
-        if generation_changed(state, expected_generation) || stop_epoch_changed(state, stop_epoch) {
+        if (generation_changed(state, expected_generation) && !unrelated_bump)
+            || stop_epoch_changed(state, stop_epoch)
+        {
             stale_before_ticket = true;
             None
         } else if source == StartSource::Reconnect
@@ -141,8 +133,8 @@ pub(crate) fn start_by_id_verified(
         if stop_epoch_changed(state, stop_epoch) {
             return stop_cancelled(source);
         }
-        if generation_changed(state, expected_generation) {
-            requeue_stale_source(state, tunnel_id, source);
+        if generation_changed(state, expected_generation) && !unrelated_bump {
+            requeue_stale_source(state, tunnel_id, source, expected_meta.cloned());
             return stale_generation(source);
         }
         return Ok(());
@@ -163,8 +155,8 @@ pub(crate) fn start_by_id_verified(
         }
         return stop_cancelled(source);
     }
-    if generation_changed(state, expected_generation) {
-        release_stale_start(state, tunnel_id, source, &ticket);
+    if generation_changed(state, expected_generation) && !unrelated_bump {
+        release_stale_start(state, tunnel_id, source, &ticket, expected_meta.cloned());
         return stale_generation(source);
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -173,7 +165,14 @@ pub(crate) fn start_by_id_verified(
     .unwrap_or_else(|_| Err("Tunnel 启动线程异常退出".into()));
     match result {
         Ok(mut forward) => {
-            if generation_changed(state, expected_generation)
+            if (generation_changed(state, expected_generation)
+                && !route_still_matches_after_handshake(
+                    state,
+                    &path,
+                    tunnel_id,
+                    expected_meta,
+                    source,
+                ))
                 || stop_epoch_changed(state, stop_epoch)
             {
                 if stop_epoch_changed(state, stop_epoch) {
@@ -183,7 +182,7 @@ pub(crate) fn start_by_id_verified(
                     let _ = forward.stop_forward();
                     return stop_cancelled(source);
                 }
-                release_stale_start(state, tunnel_id, source, &ticket);
+                release_stale_start(state, tunnel_id, source, &ticket, expected_meta.cloned());
                 let _ = forward.stop_forward();
                 return stale_generation(source);
             }
@@ -215,8 +214,8 @@ pub(crate) fn start_by_id_verified(
                 }
                 return stop_cancelled(source);
             }
-            if generation_changed(state, expected_generation) {
-                release_stale_start(state, tunnel_id, source, &ticket);
+            if generation_changed(state, expected_generation) && !unrelated_bump {
+                release_stale_start(state, tunnel_id, source, &ticket, expected_meta.cloned());
                 return stale_generation(source);
             }
             if let Ok(mut runtime) = state.runtime.lock() {
@@ -241,9 +240,43 @@ fn stale_generation(source: StartSource) -> Result<(), String> {
     }
 }
 
-fn requeue_stale_source(state: &AppState, tunnel_id: &str, source: StartSource) {
+fn route_still_matches_after_handshake(
+    state: &AppState,
+    path: &Path,
+    tunnel_id: &str,
+    expected_meta: Option<&ActiveTunnelMeta>,
+    source: StartSource,
+) -> bool {
+    let _ = state;
+    if source == StartSource::Manual {
+        return false;
+    }
+    let Some(expected) = expected_meta else {
+        return false;
+    };
+    let Ok(latest) = load(path) else {
+        return false;
+    };
+    latest
+        .tunnels
+        .iter()
+        .find(|item| item.id == tunnel_id)
+        .is_some_and(|tunnel| expected.same_route_in_config(tunnel, &latest))
+}
+
+fn requeue_stale_source(
+    state: &AppState,
+    tunnel_id: &str,
+    source: StartSource,
+    expected_meta: Option<ActiveTunnelMeta>,
+) {
     if source != StartSource::Manual {
-        crate::supervisor::requeue_for_current_generation(state, tunnel_id.to_owned(), source);
+        crate::supervisor::requeue_for_current_generation(
+            state,
+            tunnel_id.to_owned(),
+            source,
+            expected_meta,
+        );
     }
 }
 
@@ -252,6 +285,7 @@ fn release_stale_start(
     tunnel_id: &str,
     source: StartSource,
     ticket: &StartTicket,
+    expected_meta: Option<ActiveTunnelMeta>,
 ) {
     if source == StartSource::Manual {
         if let Ok(mut runtime) = state.runtime.lock() {
@@ -262,7 +296,12 @@ fn release_stale_start(
     if let Ok(mut runtime) = state.runtime.lock() {
         runtime.requeue_start(tunnel_id, ticket);
     }
-    crate::supervisor::requeue_for_current_generation(state, tunnel_id.to_owned(), source);
+    crate::supervisor::requeue_for_current_generation(
+        state,
+        tunnel_id.to_owned(),
+        source,
+        expected_meta,
+    );
 }
 
 fn generation_changed(state: &AppState, expected: Option<u64>) -> bool {

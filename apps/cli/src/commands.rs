@@ -238,8 +238,10 @@ mod tests {
             Path::new("E:/tmp/ssh-forward-cli-fixture/known_hosts")
         );
         assert!(!paths.known_hosts().to_string_lossy().contains(".ssh"));
-        let expected_log = format!("E:/tmp/ssh-forward-cli-fixture/logs/tunnel-{TUNNEL_ID}.log");
-        assert_eq!(paths.log_path(), Path::new(&expected_log));
+        assert_eq!(
+            paths.log_path(),
+            ssh_forward_core::tunnel_log_path(Path::new(CONFIG_PATH), TUNNEL_ID).as_path()
+        );
         let options = paths.options();
         assert!(options.known_hosts.is_some());
         assert!(options.log_path.is_some());

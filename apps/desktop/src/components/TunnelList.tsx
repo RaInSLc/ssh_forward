@@ -146,22 +146,32 @@ function activeInstanceFor(props: Props, tunnel: Tunnel) {
 function UtilityActions({ model, props, compact = false }: {
   model: TunnelPresentation; props: Props; compact?: boolean;
 }) {
-  const prefix = compact ? "tbl" : "card";
-  const copyId = `${prefix}-${model.tunnel.type}-${model.tunnel.id}`;
-  const action = props.action;
   const instance = activeInstanceFor(props, model.tunnel);
-  const copyTarget = instance?.configDrift
-    ? (instance.tunnelKind === "remote" ? instance.targetSummary : instance.localListen)
+  const runningKind = instance?.tunnelKind ?? model.tunnel.type;
+  const prefix = compact ? "tbl" : "card";
+  const copyId = `${prefix}-${runningKind}-${model.tunnel.id}`;
+  const action = props.action;
+  const copyAddress = instance?.configDrift
+    ? (runningKind === "dynamic"
+      ? `socks5://${instance.localListen}`
+      : runningKind === "remote"
+        ? instance.targetSummary
+        : instance.localListen)
     : model.copyAddress;
+  const copyLabel = runningKind === "dynamic"
+    ? "复制代理"
+    : runningKind === "remote"
+      ? "复制远端绑定地址"
+      : "复制地址";
   return <>
-    {model.tunnel.type === "local" && <button className={compact ? "btn-sm" : undefined}
+    {runningKind === "local" && <button className={compact ? "btn-sm" : undefined}
       disabled={!model.running} onClick={() => void action("open_tunnel_in_browser", {
         id: model.tunnel.id, instanceId: instance?.instanceId, name: model.tunnel.name,
       })}>
       {compact ? "打开" : "打开浏览器"}</button>}
     <button className={compact ? "btn-sm" : undefined} disabled={!model.running}
-      onClick={() => props.copy(copyTarget, copyId)}>
-      {props.copiedId === copyId ? "✓ 已复制" : compact ? "复制" : model.copyLabel}</button>
+      onClick={() => props.copy(copyAddress, copyId)}>
+      {props.copiedId === copyId ? "✓ 已复制" : compact ? "复制" : copyLabel}</button>
   </>;
 }
 

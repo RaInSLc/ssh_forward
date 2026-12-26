@@ -9,7 +9,7 @@ use std::{
 
 const STABLE_CONNECTION_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
-pub(crate) use self::queries::{ActiveInstance, ActiveTunnelMeta};
+pub(crate) use self::queries::{ActiveInstance, ActiveTunnelMeta, HostHopSummary};
 pub(crate) use crate::runtime_support::{
     AppState, ForwardControl, StartTicket, StopSignal, SupervisorHealth, TunnelStatus,
     cleanup_forwards, describe_exit, new_stop_signal, notify_stop_signal, now_unix_ms,
@@ -430,6 +430,12 @@ impl<F> RuntimeStore<F> {
                 },
                 Some(stop_gen),
             ) if *cur == stop_gen => Some(Arc::clone(done)),
+            (
+                RuntimePhase::Running {
+                    generation: cur, ..
+                },
+                Some(stop_gen),
+            ) if *cur == stop_gen && !entry.desired => None,
             (RuntimePhase::Stopped(_), None) => None,
             _ => return,
         };

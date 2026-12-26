@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { buildHostInput, buildTunnelInput, newHost, newSettings, newTunnel,
-  settingsFromSnapshot, storedAdvancedMode, storedGroupByHost, storedTheme, storedViewMode,
-  tunnelFormFrom } from "./appDefaults";
-import type { AuthType, Host, HostForm, SettingsForm, Snapshot, Theme, Tunnel,
-  TunnelForm, TunnelType, ViewMode } from "./types";
+import { buildHostInput, buildTunnelInput, newHost, newTunnel, storedAdvancedMode,
+  storedGroupByHost, storedTheme, storedViewMode, tunnelFormFrom } from "./appDefaults";
+import type { AuthType, Host, HostForm, Snapshot, Theme, Tunnel, TunnelForm, TunnelType, ViewMode } from "./types";
 import { groupTunnels } from "./tunnelPresentation";
 import { filterTunnels, loadPinnedIds, loadTunnelUsage, recordTunnelUsage, saveSortMode,
   sortTunnelGroups, sortTunnels, storedSortMode, togglePinnedId, type SortMode,
@@ -13,6 +11,7 @@ import { filterTunnels, loadPinnedIds, loadTunnelUsage, recordTunnelUsage, saveS
 import { listenAddressesConflict } from "./listenAddresses";
 import { useBatchActions } from "./hooks/useBatchActions";
 import { useDiagnostics } from "./hooks/useDiagnostics";
+import { useSettingsSwitch } from "./hooks/useSettingsSwitch";
 import { useUpdater } from "./hooks/useUpdater";
 import { Sidebar, WorkspaceHeader } from "./components/AppChrome";
 import { BatchToolbar } from "./components/BatchToolbar";
@@ -37,7 +36,6 @@ export default function App() {
   const [notice, setNotice] = useState("正在加载配置...");
   const [hostForm, setHostForm] = useState<HostForm>(newHost);
   const [tunnelForm, setTunnelForm] = useState<TunnelForm>(newTunnel);
-  const [settingsForm, setSettingsForm] = useState<SettingsForm>(newSettings);
   const [hostEditing, setHostEditing] = useState<string | null>(null);
   const [tunnelEditing, setTunnelEditing] = useState<string | null>(null);
   const [panel, setPanel] = useState<"host" | "tunnel" | "settings" | null>(null);
@@ -45,11 +43,6 @@ export default function App() {
   const [showAdvancedHost, setShowAdvancedHost] = useState(false);
   const [showAdvancedTunnel, setShowAdvancedTunnel] = useState(false);
   const [formError, setFormError] = useState("");
-  const [configPath, setConfigPath] = useState("");
-  const [configMessage, setConfigMessage] = useState("");
-  const [validatingConfig, setValidatingConfig] = useState(false);
-  const [switchingConfig, setSwitchingConfig] = useState(false);
-  const configBusy = validatingConfig || switchingConfig;
   const [aboutOpen, setAboutOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const [advancedMode, setAdvancedMode] = useState(storedAdvancedMode);
@@ -64,7 +57,6 @@ export default function App() {
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const [alerts, setAlerts] = useState<AlertPayload[]>([]);
   const shownAlerts = useRef<Map<string, Set<string>>>(new Map());
-  const settingsDirty = useRef(false);
   const snapshotRequestId = useRef(0);
   const snapshotInFlight = useRef<Promise<Snapshot | undefined> | null>(null);
   const snapshotQueued = useRef(false);
@@ -75,15 +67,13 @@ export default function App() {
   const tunnelFormKindRef = useRef<TunnelType>("local");
   const tunnelInstanceRef = useRef(0);
   const hostInstanceRef = useRef(0);
-  const settingsInstanceRef = useRef(0);
   const hostBaseRef = useRef<{ id?: string; path?: string; generation?: number }>({});
   const tunnelBaseRef = useRef<{ id?: string; path?: string; generation?: number }>({});
-  const settingsBaseRef = useRef<{ path?: string; generation?: number }>({});
-  const settingsSnapshotRef = useRef<SettingsForm | null>(null);
   const switchingConfigRef = useRef(false);
-  const switchRequestIdRef = useRef(0);
   const activeConfigPathRef = useRef("");
-  const configRequestId = useRef(0);
+  const panelRef = useRef(panel);
+  panelRef.current = panel;
+  const syncSettingsRef = useRef<(res: Snapshot) => void>(() => {});
   const actionLock = useRef(false);
 
   const appVersion = snapshot?.version ?? "—";
@@ -134,11 +124,7 @@ export default function App() {
         const fresh = collectAlerts(res.statuses ?? {}, shownAlerts.current);
         setAlerts((current) => mergeAlerts(current, fresh, res.statuses ?? {}));
         if (snapshotNoticeActive.current) { setNotice("配置已同步"); snapshotNoticeActive.current = false; }
-        if (res.config?.settings && !settingsDirty.current) {
-          const loadedSettings = settingsFromSnapshot(res.config.settings);
-          setSettingsForm(loadedSettings);
-          if (!settingsBaseRef.current.path) { settingsBaseRef.current = { path: res.path, generation: res.configGeneration }; settingsSnapshotRef.current = loadedSettings; }
-        }
+        syncSettingsRef.current(res);
         return res;
       } catch (error) {
         if (requestId === snapshotRequestId.current && !switchingConfigRef.current) {
@@ -209,15 +195,32 @@ export default function App() {
     finally { if (!bypassActionLock) actionLock.current = false; }
   };
 
-  const closePanel = () => { portRequestId.current += 1; configRequestId.current += 1;
-    setValidatingConfig(false);
-    hostInstanceRef.current += 1; tunnelInstanceRef.current += 1; settingsInstanceRef.current += 1;
+  const settingsCtl = useSettingsSwitch({
+    snapshot,
+    action,
+    loadData,
+    switchingConfigRef,
+    onSwitchedSnapshot: (next) => {
+      snapshotRequestId.current += 1;
+      snapshotQueued.current = false;
+      activeConfigPathRef.current = next.path;
+      setSnapshot(next);
+      setUsage(usageRef.current);
+      shownAlerts.current.clear();
+      setAlerts([]);
+      batch.reset();
+      setNotice("配置已同步");
+    },
+    onFormError: setFormError,
+    onClosePanel: () => setPanel(null),
+  });
+  syncSettingsRef.current = (res) => settingsCtl.syncFromSnapshot(res, panelRef.current === "settings");
+
+  const closePanel = () => { portRequestId.current += 1; settingsCtl.cancelPendingValidation();
+    hostInstanceRef.current += 1; tunnelInstanceRef.current += 1;
     setFormError(""); setPanel(null); };
+
   const defaultAuthType = (): AuthType => supportsPasswordAuth ? "password" : "ssh_agent";
-  const updateSettings = (patch: Partial<SettingsForm>) => {
-    settingsDirty.current = true;
-    setSettingsForm((current) => ({ ...current, ...patch }));
-  };
 
   const openHost = (host?: Host) => {
     hostInstanceRef.current += 1;
@@ -346,55 +349,6 @@ export default function App() {
     if (error) setFormError(`无法删除 Tunnel：${error}`); else { setPanel(null); setTunnelEditing(null); setTunnelForm(newTunnel()); }
   };
 
-  const saveSettings = async (event: FormEvent) => {
-    event.preventDefault(); setFormError("");
-    const instanceId = settingsInstanceRef.current;
-    const base = settingsBaseRef.current;
-    if (!base.path) { setFormError("配置尚未就绪，请等待同步或切换有效配置后再保存。"); return; }
-    if (!validInteger(Number(settingsForm.connectTimeoutSeconds), 1)
-      || !validInteger(Number(settingsForm.serverAliveIntervalSeconds), 0)
-      || !validInteger(Number(settingsForm.serverAliveCountMax), 0)) {
-      setFormError("保存设置失败：连接与保活参数必须是有效整数，连接超时至少为 1 秒。"); return;
-    }
-    if (settingsForm.hostKeyPolicy === "insecure" && !window.confirm("关闭主机密钥校验后存在中间人攻击风险。确定继续吗？")) return;
-    const input = { hostKeyPolicy: settingsForm.hostKeyPolicy,
-      connectTimeoutSeconds: Number(settingsForm.connectTimeoutSeconds),
-      serverAliveIntervalSeconds: Number(settingsForm.serverAliveIntervalSeconds),
-      serverAliveCountMax: Number(settingsForm.serverAliveCountMax), tcpKeepAlive: settingsForm.tcpKeepAlive,
-      compression: settingsForm.compression };
-    const error = await action("save_settings", { input, expectedPath: base.path, expectedGeneration: base.generation });
-    if (instanceId !== settingsInstanceRef.current) return;
-    if (error) setFormError(`保存设置失败：${error}`);
-    else { settingsDirty.current = false; setPanel(null); }
-  };
-
-  const validateConfigPath = async () => {
-    const requestId = ++configRequestId.current; const path = configPath; setValidatingConfig(true);
-    try { const message = await invoke<string>("validate_config", { path });
-      if (requestId === configRequestId.current && path === configPath) setConfigMessage(message); }
-    catch (error) { if (requestId === configRequestId.current) setConfigMessage(`配置校验失败：${String(error)}`); }
-    finally { if (requestId === configRequestId.current) setValidatingConfig(false); }
-  };
-  const switchConfigPath = async () => {
-    const switchId = ++switchRequestIdRef.current; ++snapshotRequestId.current;
-    switchingConfigRef.current = true; setSwitchingConfig(true);
-    try {
-      const next = await invoke<Snapshot>("set_config_path", { path: configPath });
-      if (switchId !== switchRequestIdRef.current) return;
-      ++snapshotRequestId.current; snapshotQueued.current = false; activeConfigPathRef.current = next.path;
-      settingsBaseRef.current = { path: next.path, generation: next.configGeneration };
-      settingsSnapshotRef.current = settingsFromSnapshot(next.config.settings);
-      setSnapshot(next); setConfigPath(next.path); setUsage(usageRef.current); shownAlerts.current.clear(); setAlerts([]);
-      setSettingsForm(settingsFromSnapshot(next.config.settings)); settingsDirty.current = false; batch.reset();
-      setFormError(""); setConfigMessage("配置已切换并设为下次启动默认路径"); setNotice("配置已同步");
-    } catch (error) {
-      if (switchId === switchRequestIdRef.current) {
-        setConfigMessage(`切换配置失败：${String(error)}`); activeConfigPathRef.current = "";
-        switchingConfigRef.current = false; void loadData();
-      }
-    } finally { if (switchId === switchRequestIdRef.current) { switchingConfigRef.current = false; setSwitchingConfig(false); } }
-  };
-
   const openHostTerminal = async (host: Host) => {
     try { const message = await invoke<string>("open_host_terminal", { name: host.name });
       snapshotNoticeActive.current = false; setNotice(message); }
@@ -411,11 +365,7 @@ export default function App() {
   return <main><Sidebar hosts={hosts} advancedMode={advancedMode} notice={notice} supervisor={snapshot?.supervisor}
     scheduler={snapshot?.scheduler} path={snapshot?.path}
     version={appVersion} hasUpdate={Boolean(updateAvailable)} openHost={openHost} openHostTerminal={openHostTerminal}
-    openSettings={() => { settingsDirty.current = false; settingsInstanceRef.current += 1;
-      settingsBaseRef.current = { path: snapshot?.path, generation: snapshot?.configGeneration };
-      settingsSnapshotRef.current = snapshot ? settingsFromSnapshot(snapshot.config.settings) : null;
-      if (snapshot) { setSettingsForm(settingsFromSnapshot(snapshot.config.settings)); setConfigPath(snapshot.path); }
-      setConfigMessage(""); setPanel("settings"); }}
+    openSettings={() => { settingsCtl.openSettings(); setPanel("settings"); }}
     openAbout={() => setAboutOpen(true)} />
     <section className="workspace"><WorkspaceHeader advancedMode={advancedMode} viewMode={viewMode} groupByHost={groupByHost}
       sortMode={sortMode} theme={theme} hasHosts={!!hosts.length}
@@ -474,16 +424,16 @@ export default function App() {
         }
         catch (error) { if (requestId === portRequestId.current) setFormError(`无法分配空闲端口：${String(error)}`); }
       }} />}
-    {panel === "settings" && <SettingsFormModal form={settingsForm} update={updateSettings}
-      configPath={configPath} setConfigPath={(path) => { ++configRequestId.current; setConfigPath(path); setConfigMessage(""); }}
-      activePath={snapshot?.path} activeGeneration={snapshot?.configGeneration} switchingConfig={switchingConfig}
-      configMessage={configMessage} configBusy={configBusy}
-      knownHostsPath={snapshot?.knownHostsPath} validateConfig={validateConfigPath} switchConfig={switchConfigPath}
-      onHostsImported={async () => { const latest = await loadData();
-        if (latest && latest.path === settingsBaseRef.current.path && settingsSnapshotRef.current !== null
-          && JSON.stringify(settingsFromSnapshot(latest.config.settings)) === JSON.stringify(settingsSnapshotRef.current)) {
-          settingsBaseRef.current = { path: latest.path, generation: latest.configGeneration };
-        } }} error={formError} close={closePanel} save={saveSettings} />}
+    {panel === "settings" && <SettingsFormModal form={settingsCtl.settingsForm} update={settingsCtl.updateSettings}
+      configPath={settingsCtl.configPath} setConfigPath={settingsCtl.setConfigPath}
+      activePath={snapshot?.path} activeGeneration={snapshot?.configGeneration} switchingConfig={settingsCtl.switchingConfig}
+      configMessage={settingsCtl.configMessage} configBusy={settingsCtl.configBusy}
+      knownHostsPath={snapshot?.knownHostsPath} validateConfig={settingsCtl.validateConfigPath}
+      switchConfig={() => settingsCtl.switchConfigPath(
+        () => { snapshotRequestId.current += 1; },
+        () => { activeConfigPathRef.current = ""; void loadData(); },
+      )}
+      onHostsImported={settingsCtl.handleHostsImported} error={formError} close={closePanel} save={settingsCtl.saveSettings} />}
     {diagnostics && <DiagnosticsModal diagnostics={diagnostics} loading={loadingDiagnostics}
       copied={copiedId === `diag-${diagnostics.tunnel}`} close={closeDiagnostics}
       copy={() => void copy(diagnostics.text, `diag-${diagnostics.tunnel}`)} />}
