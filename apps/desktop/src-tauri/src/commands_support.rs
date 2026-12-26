@@ -27,12 +27,20 @@ pub(crate) fn with_locked_config<T>(
         return Err("配置文件已切换，请刷新后重试".into());
     }
     let _guard = ConfigLock::acquire(&path).map_err(|error| error.to_string())?;
+    let initial_bytes = std::fs::read(&path).ok();
     let (mut config, generation) = crate::snapshot::read_and_track_config(state, &path)?;
     if expected_generation.is_some_and(|expected| expected != generation) {
         return Err("配置已变更，请刷新后重试".into());
     }
     let value = mutate(&path, &mut config)?;
+    let current_bytes = std::fs::read(&path).ok();
+    if current_bytes != initial_bytes {
+        return Err("配置文件在操作期间被外部修改或移走，已中止写入以保护外部变更".into());
+    }
     ssh_forward_config::save(&path, &config).map_err(|error| error.to_string())?;
+    state
+        .config_seen_on_disk
+        .store(true, std::sync::atomic::Ordering::Release);
     if let Ok(mut cached) = state.last_known_config.lock() {
         *cached = Some(config);
     }
@@ -100,14 +108,17 @@ pub(crate) fn ensure_host_has_no_active_tunnels(
         .map(|tunnel| tunnel.name.clone())
         .collect();
     for (id, meta) in runtime.active_entries() {
-        if (meta.host_id == host_id
+        if meta.host_id == host_id
             || meta
                 .jump_hop
                 .as_ref()
-                .is_some_and(|jump| jump.id == host_id))
-            && !config.tunnels.iter().any(|tunnel| tunnel.id == id)
+                .is_some_and(|jump| jump.id == host_id)
         {
-            names.push(format!("{} (已移除实例)", meta.name));
+            if let Some(tunnel) = config.tunnels.iter().find(|tunnel| tunnel.id == id) {
+                names.push(tunnel.name.clone());
+            } else {
+                names.push(format!("{} (已移除实例)", meta.name));
+            }
         }
     }
     if names.is_empty() {

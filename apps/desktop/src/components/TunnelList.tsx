@@ -7,6 +7,7 @@ type Props = {
   hosts: Host[];
   tunnels: Tunnel[];
   statuses: Record<string, Status>;
+  statusesById?: Record<string, Status>;
   activeInstances?: ActiveInstance[];
   groups: TunnelGroup[];
   groupByHost: boolean;
@@ -51,11 +52,15 @@ function PinButton({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
   >{pinned ? "★" : "☆"}</button>;
 }
 
+function statusOf(props: Props, tunnel: Tunnel): Status | undefined {
+  return props.statusesById ? props.statusesById[tunnel.id] : props.statuses[tunnel.name];
+}
+
 function GroupHeader({ group, props, cards = false }: { group: TunnelGroup; props: Props; cards?: boolean }) {
   const collapsed = props.groupByHost && props.collapsedGroups.includes(group.key);
-  const running = group.tunnels.filter((tunnel) => props.statuses[tunnel.name]?.state === "running").length;
+  const running = group.tunnels.filter((tunnel) => statusOf(props, tunnel)?.state === "running").length;
   const active = group.tunnels.filter((tunnel) => {
-    const state = props.statuses[tunnel.name]?.state;
+    const state = statusOf(props, tunnel)?.state;
     return state === "running" || state === "starting" || state === "reconnecting";
   }).length;
   const groupIds = group.tunnels.map((tunnel) => tunnel.id);
@@ -168,7 +173,7 @@ function ErrorDetails({ model, props, compact = false }: {
 }
 
 function TableRow({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
-  const model = presentTunnel(tunnel, props.hosts, props.statuses[tunnel.name]);
+  const model = presentTunnel(tunnel, props.hosts, statusOf(props, tunnel));
   return <tr key={tunnel.id}><td><div className="table-title-cell"><Selection model={model} props={props} />
     <PinButton tunnel={tunnel} props={props} />
     <strong>{tunnel.name}</strong>{props.advancedMode && <span className={`mode-badge ${tunnel.type}`}>{model.modeShort}</span>}
@@ -201,7 +206,7 @@ function TunnelTable({ props }: { props: Props }) {
 }
 
 function TunnelCard({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
-  const model = presentTunnel(tunnel, props.hosts, props.statuses[tunnel.name]);
+  const model = presentTunnel(tunnel, props.hosts, statusOf(props, tunnel));
   return <article className={`tunnel-card ${tunnel.type}`}><div className="tunnel-head"><div>
     <div className="tunnel-title-row"><Selection model={model} props={props} />
       <PinButton tunnel={tunnel} props={props} /><h2>{tunnel.name}</h2>
@@ -240,8 +245,8 @@ export function TunnelList(props: Props) {
   return <div className={`tunnels-container view-${props.viewMode}`} inert={props.batchBusy}>
     {orphans.length > 0 && <div className="error-box" role="region" aria-label="已移除但仍在运行的实例">
       <p className="error-text"><strong>以下实例已从配置文件移除，但仍在后台运行：</strong></p>
-      {orphans.map((item) => <div key={item.instanceId} className="actions" style={{ justifyContent: "space-between", alignItems: "center", marginTop: 6 }}>
-        <span><strong>{item.name}</strong> ({item.localListen} → {item.targetSummary}) · 状态: {item.state}</span>
+      {orphans.map((item) => <div key={`${item.tunnelId}-${item.instanceId}`} className="actions" style={{ justifyContent: "space-between", alignItems: "center", marginTop: 6 }}>
+        <span><strong>{item.name}</strong> ({item.listenEndpoint ?? item.localListen} → {item.targetEndpoint ?? item.targetSummary}) · 状态: {item.state}</span>
         <button type="button" className="btn-sm btn-stop"
           onClick={() => void props.action("stop_tunnel", { id: item.tunnelId, instanceId: item.instanceId, name: item.name })}>停止实例</button>
       </div>)}

@@ -100,4 +100,72 @@ describe("P1-4 / P1-5 前端防竞态回归", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_tunnel",
       expect.objectContaining({ input: expect.objectContaining({ localPort: 9876, kind: "remote" }) })));
   });
+
+  it("切至 Local 修改地址和端口后再切回 Remote 保持原 Remote 完整端点不变", async () => {
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_snapshot") return Promise.resolve(makeSnapshot("D:/a.json", 10, 1));
+      if (command === "get_available_port") return Promise.resolve(32123);
+      return Promise.resolve(undefined);
+    });
+    localStorage.setItem("ssh-forward-advanced-mode", "true");
+    render(<App />);
+    await screen.findByText("server");
+    fireEvent.click(screen.getByRole("button", { name: /\+ 新建 Tunnel/ }));
+    fireEvent.click(screen.getByRole("button", { name: /远程反向转发/ }));
+    fireEvent.change(screen.getByLabelText("本地目标地址"), { target: { value: "127.0.0.2" } });
+    fireEvent.change(screen.getByLabelText("本地目标端口"), { target: { value: "9020" } });
+    fireEvent.change(screen.getByLabelText(/远程绑定端口/), { target: { value: "8824" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /本地端口转发/ }));
+    fireEvent.change(screen.getByLabelText("本地监听地址"), { target: { value: "127.0.0.1" } });
+    fireEvent.change(screen.getByLabelText("远端目标端口"), { target: { value: "8121" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /远程反向转发/ }));
+    expect((screen.getByLabelText("本地目标地址") as HTMLInputElement).value).toBe("127.0.0.2");
+    expect((screen.getByLabelText("本地目标端口") as HTMLInputElement).value).toBe("9020");
+    expect((screen.getByLabelText(/远程绑定端口/) as HTMLInputElement).value).toBe("8824");
+  });
+
+  it("校验配置期间按 Esc 关闭弹窗后重开设置，按钮恢复可用", async () => {
+    const validateReq = deferred<string>();
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_snapshot") return Promise.resolve(makeSnapshot("D:/a.json", 10, 1));
+      if (command === "validate_config") return validateReq.promise;
+      return Promise.resolve(undefined);
+    });
+    render(<App />);
+    await screen.findByText("server");
+    fireEvent.click(screen.getByRole("button", { name: "全局网络与保活设置" }));
+    const validateBtn = screen.getByRole("button", { name: "校验配置" }) as HTMLButtonElement;
+    fireEvent.click(validateBtn);
+    expect(validateBtn.disabled).toBe(true);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "全局网络与保活设置" }));
+    expect((screen.getByRole("button", { name: "校验配置" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "切换配置" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("同名新行不会借用已移除旧实例的运行中状态", async () => {
+    const snap = {
+      ...makeSnapshot("D:/a.json", 10, 1),
+      config: {
+        settings: makeSnapshot("D:/a.json", 10, 1).config.settings,
+        hosts: [{ id: "h1", name: "server", hostname: "10.0.0.1", port: 22, username: "ops", auth: { type: "password" }, enabled: true }],
+        tunnels: [{ id: "t-new", name: "web", host_id: "h1", type: "local", local: { host: "127.0.0.1", port: 19000 }, remote: { host: "127.0.0.1", port: 80 }, gateway_ports: false, auto_open_browser: false, enabled: true }],
+      },
+      statuses: { web: { state: "running", startedAtMs: Date.now() } },
+      statusesById: {},
+      activeInstances: [{ instanceId: 7, tunnelId: "t-old", tunnelKind: "local", name: "web", localListen: "127.0.0.1:18000", targetSummary: "127.0.0.1:80", listenEndpoint: "127.0.0.1:18000", targetEndpoint: "127.0.0.1:80", state: "running", removedFromConfig: true }],
+    };
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_snapshot") return Promise.resolve(snap);
+      return Promise.resolve(undefined);
+    });
+    render(<App />);
+    await screen.findAllByText("web");
+    expect(screen.getByRole("button", { name: "停止实例" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "启动" }).length).toBeGreaterThan(0);
+  });
 });

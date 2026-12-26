@@ -119,6 +119,11 @@ fn netstat_ownership_checks_conflicts_and_owner_records() {
     assert!(check_netstat_ownership(merged, &all, 1234).is_ok());
     let wildcard = "  TCP 0.0.0.0:8080 0.0.0.0:0 LISTENING 1234\n";
     assert!(check_netstat_ownership(wildcard, &v4, 1234).is_ok());
+    // 不允许 IPv4 通配监听跨地址族满足 IPv6 目标，也不允许具体回环反向满足通配目标。
+    assert!(check_netstat_ownership(wildcard, &v6, 1234).is_err());
+    let any_v4: Vec<std::net::SocketAddr> = vec!["0.0.0.0:8080".parse().unwrap()];
+    let loopback_only = "  TCP 127.0.0.1:8080 0.0.0.0:0 LISTENING 1234\n";
+    assert!(check_netstat_ownership(loopback_only, &any_v4, 1234).is_err());
 }
 
 #[cfg(windows)]

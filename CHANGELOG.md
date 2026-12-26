@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.45] - 2026-12-26
+
+### Fixed
+- **P1-1 监听归属与地址族边界加固**：`verify_local_port_ownership` 按待核验目标地址族强制要求对应 `TCP` / `TCPv6` 查询均成功；`netstat_matches` 严格区分地址族与通配方向，禁止跨地址族通配匹配及具体回环地址反向满足通配目标。
+- **P1-2 锁内停机前后端核对与日志清理后置**：`with_locked_config` 在写盘前再次核对磁盘原始字节，拦截停机等待期间不遵守文件锁的外部替换或移走；首次落盘成功立即置位 `config_seen_on_disk`；`delete_tunnel` 将 `remove_tunnel_logs` 后置到配置落盘成功之后，防止写盘失败误删旧日志。
+- **P1-3 按 ID 投影状态、实例级批量停止与手动启动二次核对**：`Snapshot` 新增 `statusesById`，`TunnelList` 与 `useBatchActions` 严格按 `tunnel.id` 查找状态（同名新行不再借用旧状态）并在批量停止时携带 `instanceId` 与 `expectedStopEpoch`；`active_instances` 纳入 `reconnecting` 阶段并明确展示 Remote 方向（`远端 B → 本机`）；`start_by_id_verified` 在拨号二次读盘时校对完整跳点路由；`ensure_host_has_no_active_tunnels` 始终按运行实例实际占用的 `host_id` / `jump_hop` 阻止删除旧跳板。
+- **P1-4 & P2 初读保护、导入与切换收敛、校验状态解耦**：初读未完成时前端禁止保存/导入；配置切换期间禁用 SSH Config 导入并在切换后清空旧候选、导入后同步设置基线；`switchConfigPath` 失败时主动刷新快照防止前后台分离；`snapshot` 过期读取不再修改共享缓存或递增 `config_generation`；校验配置使用独立忙碌状态，关闭设置弹窗后不再锁死按钮。
+- **P1-5 隧道三模式完整端点物理隔离**：为 `Local`、`Remote`、`Dynamic` 分别维护独立的本地/远端主机与端口草稿，来回切换模式不再串用任何地址或端口，并在 Remote 模式展示明确方向预览。
+
 ## [0.1.44] - 2026-12-26
 
 ### Fixed

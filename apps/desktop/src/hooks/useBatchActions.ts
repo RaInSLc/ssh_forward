@@ -75,7 +75,10 @@ export function useBatchActions(
         if (cancel.current) break;
         const tunnel = latest.config.tunnels.find((item) => item.id === selected.id);
         const host = latest.config.hosts.find((item) => item.id === tunnel?.host_id);
-        const state = tunnel ? latest.statuses[tunnel.name]?.state ?? "stopped" : "stopped";
+        const status = tunnel
+          ? (latest.statusesById ? latest.statusesById[tunnel.id] : latest.statuses[tunnel.name])
+          : undefined;
+        const state = status?.state ?? "stopped";
         const shouldSkip = !tunnel || (command === "start_tunnel"
           ? !tunnel.enabled || !host?.enabled || state === "running" || state === "starting" || state === "reconnecting"
           : state === "stopped");
@@ -120,9 +123,17 @@ export function useBatchActions(
               activeNames.push(tunnel.name);
               syncInFlight();
 
+              const activeInstance = latest.activeInstances?.find(
+                (item) => item.tunnelId === tunnel.id && !item.removedFromConfig,
+              );
               const payload = command === "start_tunnel"
                 ? { id: tunnel.id, name: tunnel.name, expectedStopEpoch: latest.stopEpoch, expectedGeneration: latest.configGeneration }
-                : { id: tunnel.id, name: tunnel.name };
+                : {
+                  id: tunnel.id,
+                  name: tunnel.name,
+                  ...(activeInstance ? { instanceId: activeInstance.instanceId } : {}),
+                  ...(latest.stopEpoch !== undefined ? { expectedStopEpoch: latest.stopEpoch } : {}),
+                };
               void invoke(command, payload)
                 .then(() => {
                   succeeded += 1;

@@ -5,8 +5,10 @@ import type { AppPreferences, HostKeyPolicy, SettingsForm, SshConfigHostCandidat
 import { Field, Modal } from "../Modal";
 
 export function SettingsFormModal({ form, update, configPath, setConfigPath, knownHostsPath,
+  activePath, activeGeneration, switchingConfig = false,
   configMessage, configBusy, error, close, save, validateConfig, switchConfig, onHostsImported }: {
   form: SettingsForm; update: (patch: Partial<SettingsForm>) => void; knownHostsPath?: string;
+  activePath?: string; activeGeneration?: number; switchingConfig?: boolean;
   configPath: string; setConfigPath: (path: string) => void; configMessage: string;
   configBusy: boolean;
   error: string; close: () => void; save: (event: FormEvent) => void;
@@ -20,6 +22,10 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
   const [toolsBusy, setToolsBusy] = useState(false);
   const prefsDirtyRef = useRef(false);
   const prefsRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    setImportCandidates([]);
+  }, [activePath]);
 
   useEffect(() => {
     const requestId = ++prefsRequestIdRef.current;
@@ -72,9 +78,15 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
   };
 
   const importOneHost = async (item: SshConfigHostCandidate) => {
+    if (switchingConfig || !activePath) {
+      setToolsMessage("当前配置尚未就绪或正在切换中，请稍后再导入");
+      return;
+    }
     setToolsBusy(true);
     try {
       await invoke("create_host", {
+        expectedPath: activePath,
+        expectedGeneration: activeGeneration,
         input: {
           name: item.name,
           hostname: item.hostname,
@@ -142,7 +154,7 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
     {importCandidates.length > 0 && <div className="ssh-import-list">
       {importCandidates.map((item) => <div className="ssh-import-item" key={item.name}>
         <span><strong>{item.name}</strong> ({item.username}@{item.hostname}:{item.port})</span>
-        <button type="button" className="btn-sm" disabled={toolsBusy}
+        <button type="button" className="btn-sm" disabled={toolsBusy || switchingConfig || !activePath}
           onClick={() => void importOneHost(item)}>导入</button>
       </div>)}
     </div>}

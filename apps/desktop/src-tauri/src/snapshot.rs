@@ -6,7 +6,9 @@ use ssh_forward_core::known_hosts_path;
 
 use crate::{
     platform::platform_name,
-    runtime::{ActiveInstance, AppState, SupervisorHealth, TunnelStatus, statuses_by_name},
+    runtime::{
+        ActiveInstance, AppState, SupervisorHealth, TunnelStatus, statuses_by_id, statuses_by_name,
+    },
     supervisor,
 };
 
@@ -20,6 +22,7 @@ pub(crate) struct Snapshot {
     known_hosts_path: String,
     pub(crate) config: Config,
     statuses: HashMap<String, TunnelStatus>,
+    statuses_by_id: HashMap<String, TunnelStatus>,
     active_instances: Vec<ActiveInstance>,
     supervisor: SupervisorHealth,
     scheduler: supervisor::SchedulerStatus,
@@ -39,12 +42,39 @@ pub(crate) fn load_active_config_snapshot(
             state.auto_start_epoch.load(Ordering::Acquire),
         )
     };
-    let (config, generation) = read_and_track_config(state, &path)?;
-    let current_path_matches = state.config_path.lock().is_ok_and(|guard| *guard == path);
-    if !current_path_matches || state.auto_start_epoch.load(Ordering::Acquire) != epoch_before {
+    if !path.exists() && state.config_seen_on_disk.load(Ordering::Acquire) {
+        return Err(format!(
+            "配置文件已丢失或被移走：{}（请恢复原文件或切换配置路径）",
+            path.display()
+        ));
+    }
+    let config = load(&path).map_err(|error| error.to_string())?;
+    let path_guard = state.config_path.lock().map_err(|_| "配置路径锁不可用")?;
+    if *path_guard != path || state.auto_start_epoch.load(Ordering::Acquire) != epoch_before {
         return Err("配置在读取期间已切换，放弃过期快照".into());
     }
+    let generation = record_loaded_config(state, &path, &config);
     Ok((path, config, generation, epoch_before))
+}
+
+fn record_loaded_config(state: &AppState, path: &std::path::Path, config: &Config) -> u64 {
+    if path.exists() {
+        state.config_seen_on_disk.store(true, Ordering::Release);
+    }
+    let mut external_changed = false;
+    if let Ok(mut cached) = state.last_known_config.lock() {
+        if let Some(prev) = cached.as_ref()
+            && serde_json::to_string(prev).ok() != serde_json::to_string(config).ok()
+        {
+            external_changed = true;
+        }
+        *cached = Some(config.clone());
+    }
+    if external_changed {
+        state.config_generation.fetch_add(1, Ordering::AcqRel) + 1
+    } else {
+        state.config_generation.load(Ordering::Acquire)
+    }
 }
 
 /// 在外部已经持有 `ConfigLock` 时重读文件并同步外部变更与存在性检查，防止持锁期间文件被移走重建。
@@ -59,23 +89,7 @@ pub(crate) fn read_and_track_config(
         ));
     }
     let config = load(path).map_err(|error| error.to_string())?;
-    if path.exists() {
-        state.config_seen_on_disk.store(true, Ordering::Release);
-    }
-    let mut external_changed = false;
-    if let Ok(mut cached) = state.last_known_config.lock() {
-        if let Some(prev) = cached.as_ref()
-            && serde_json::to_string(prev).ok() != serde_json::to_string(&config).ok()
-        {
-            external_changed = true;
-        }
-        *cached = Some(config.clone());
-    }
-    let generation = if external_changed {
-        state.config_generation.fetch_add(1, Ordering::AcqRel) + 1
-    } else {
-        state.config_generation.load(Ordering::Acquire)
-    };
+    let generation = record_loaded_config(state, path, &config);
     Ok((config, generation))
 }
 
@@ -117,13 +131,14 @@ fn redact_snapshot_config(mut config: Config) -> Config {
 
 pub(crate) fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
     let (path, config, config_generation) = load_active_config(state)?;
-    let (statuses, active_instances) = state
+    let (statuses, statuses_by_id_map, active_instances) = state
         .runtime
         .lock()
         .map_err(|_| "Tunnel 运行时锁不可用")
         .map(|runtime| {
             (
                 statuses_by_name(&runtime, &config),
+                statuses_by_id(&runtime, &config),
                 runtime.active_instances(&config),
             )
         })?;
@@ -142,6 +157,7 @@ pub(crate) fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
         known_hosts_path: known_hosts_path(&path).display().to_string(),
         config: redact_snapshot_config(config),
         statuses,
+        statuses_by_id: statuses_by_id_map,
         active_instances,
         supervisor,
         scheduler,

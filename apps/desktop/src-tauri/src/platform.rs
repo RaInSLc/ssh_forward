@@ -97,24 +97,30 @@ pub(crate) fn verify_local_port_ownership(
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let required: Vec<_> = targets.iter().copied().filter(port_in_use).collect();
+        if required.is_empty() {
+            return Ok(());
+        }
+        let need_v4 = required.iter().any(|addr| addr.is_ipv4());
+        let need_v6 = required.iter().any(|addr| addr.is_ipv6());
         let mut merged = String::new();
-        let mut succeeded = false;
-        for proto in ["TCP", "TCPv6"] {
+        let mut v4_ok = false;
+        let mut v6_ok = false;
+        for (proto, flag) in [("TCP", &mut v4_ok), ("TCPv6", &mut v6_ok)] {
             if let Ok(output) = std::process::Command::new("netstat")
                 .args(["-ano", "-p", proto])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 && output.status.success()
             {
-                succeeded = true;
+                *flag = true;
                 merged.push_str(&String::from_utf8_lossy(&output.stdout));
                 merged.push('\n');
             }
         }
-        if !succeeded {
-            return Err("无法验证本地端口监听归属".into());
+        if (need_v4 && !v4_ok) || (need_v6 && !v6_ok) {
+            return Err("无法验证本地端口监听归属：系统端口表查询不完整".into());
         }
-        let required: Vec<_> = targets.iter().copied().filter(port_in_use).collect();
         check_netstat_ownership(&merged, &required, owner_pid)
     }
     #[cfg(not(windows))]
@@ -131,10 +137,14 @@ fn port_in_use(addr: &std::net::SocketAddr) -> bool {
 
 #[cfg(any(windows, test))]
 fn netstat_matches(target: std::net::SocketAddr, listen: std::net::SocketAddr) -> bool {
-    target.port() == listen.port()
-        && (target.ip() == listen.ip()
-            || listen.ip().is_unspecified()
-            || target.ip().is_unspecified())
+    if target.port() != listen.port() || target.is_ipv4() != listen.is_ipv4() {
+        return false;
+    }
+    if target.ip() == listen.ip() {
+        return true;
+    }
+    // 仅允许同地址族的通配监听覆盖具体绑定；不得用具体回环地址反向满足通配目标。
+    !target.ip().is_unspecified() && listen.ip().is_unspecified()
 }
 
 #[cfg(any(windows, test))]

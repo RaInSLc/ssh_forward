@@ -297,6 +297,39 @@ fn describe_ready_exit(stderr: &[String]) -> String {
     }
 }
 
+fn tunnel_status_with_drift<F>(
+    runtime: &RuntimeStore<F>,
+    tunnel: &Tunnel,
+    config: &Config,
+) -> Option<TunnelStatus> {
+    runtime.status(&tunnel.id).map(|mut status| {
+        if runtime.is_active(&tunnel.id)
+            && let Some(meta) = runtime.meta(&tunnel.id)
+            && !meta.same_route_in_config(tunnel, config)
+        {
+            status.config_drift = Some(format!(
+                "运行中参数 ({}:{}) 与当前配置文件不一致，停止重启后按新配置生效",
+                meta.local_host, meta.local_port
+            ));
+        }
+        status
+    })
+}
+
+pub(crate) fn statuses_by_id<F>(
+    runtime: &RuntimeStore<F>,
+    config: &Config,
+) -> HashMap<String, TunnelStatus> {
+    config
+        .tunnels
+        .iter()
+        .filter_map(|tunnel| {
+            tunnel_status_with_drift(runtime, tunnel, config)
+                .map(|status| (tunnel.id.clone(), status))
+        })
+        .collect()
+}
+
 pub(crate) fn statuses_by_name<F>(
     runtime: &RuntimeStore<F>,
     config: &Config,
@@ -305,18 +338,8 @@ pub(crate) fn statuses_by_name<F>(
         .tunnels
         .iter()
         .filter_map(|tunnel| {
-            runtime.status(&tunnel.id).map(|mut status| {
-                if runtime.is_active(&tunnel.id)
-                    && let Some(meta) = runtime.meta(&tunnel.id)
-                    && !meta.same_route_in_config(tunnel, config)
-                {
-                    status.config_drift = Some(format!(
-                        "运行中参数 ({}:{}) 与当前配置文件不一致，停止重启后按新配置生效",
-                        meta.local_host, meta.local_port
-                    ));
-                }
-                (tunnel.name.clone(), status)
-            })
+            tunnel_status_with_drift(runtime, tunnel, config)
+                .map(|status| (tunnel.name.clone(), status))
         })
         .collect();
     // 外部删除或替换隧道 ID 后，仍在运行的旧实例保留状态投影，避免失管。
@@ -329,7 +352,9 @@ pub(crate) fn statuses_by_name<F>(
                 "该转发 ({}:{}) 已从配置文件中移除，但仍在后台运行",
                 meta.local_host, meta.local_port
             ));
-            let key = if map.contains_key(&meta.name) {
+            let key = if map.contains_key(&meta.name)
+                || config.tunnels.iter().any(|tunnel| tunnel.name == meta.name)
+            {
                 format!("{} [已移除:{id}]", meta.name)
             } else {
                 meta.name.clone()

@@ -13,9 +13,9 @@ use crate::{
     },
     diagnostics::remove_tunnel_logs,
     inputs::{HostInput, SettingsInput, TunnelInput, host_draft, tunnel_draft},
-    orchestration::{StartSource, start_by_id},
+    orchestration::{StartSource, start_by_id_verified},
     platform::{open_in_browser, save_config_path},
-    runtime::AppState,
+    runtime::{ActiveTunnelMeta, AppState},
     snapshot::{Snapshot, load_snapshot},
     supervisor,
 };
@@ -282,7 +282,7 @@ pub(crate) async fn delete_tunnel(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        with_locked_config(
+        let (tid, path) = with_locked_config(
             &state,
             expected_path.as_deref(),
             expected_generation,
@@ -293,10 +293,11 @@ pub(crate) async fn delete_tunnel(
                 stop_by_id(&state, &tid, None)?;
                 remove_tunnel_in_config(config, &current_name)
                     .map_err(|error| error.to_string())?;
-                remove_tunnel_logs(path, &tid);
-                Ok(())
+                Ok((tid, path.to_path_buf()))
             },
-        )
+        )?;
+        remove_tunnel_logs(&path, &tid);
+        Ok(())
     })
     .await
     .unwrap_or_else(|_| Err("删除 Tunnel 任务被取消".into()))
@@ -324,13 +325,15 @@ pub(crate) async fn start_tunnel(
             return Err("配置已变更，请刷新后重试".into());
         }
         let tunnel = find_tunnel(&config, id.as_deref(), &name)?.clone();
+        let expected_meta = ActiveTunnelMeta::from_tunnel_in_config(&tunnel, &config);
         drop(_operation);
-        start_by_id(
+        start_by_id_verified(
             &state,
             &tunnel.id,
             StartSource::Manual,
             Some(generation),
             expected_stop_epoch,
+            Some(&expected_meta),
         )
     })
     .await

@@ -5,7 +5,7 @@ use ssh_forward_core::{RuntimePaths, resolve_jump_host, start_tunnel as start_co
 
 use crate::{
     platform::open_in_browser,
-    runtime::{AppState, ForwardControl, StartTicket, wait_until_ready},
+    runtime::{ActiveTunnelMeta, AppState, ForwardControl, StartTicket, wait_until_ready},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,6 +21,24 @@ pub(crate) fn start_by_id(
     source: StartSource,
     expected_generation: Option<u64>,
     expected_stop_epoch: Option<u64>,
+) -> Result<(), String> {
+    start_by_id_verified(
+        state,
+        tunnel_id,
+        source,
+        expected_generation,
+        expected_stop_epoch,
+        None,
+    )
+}
+
+pub(crate) fn start_by_id_verified(
+    state: &AppState,
+    tunnel_id: &str,
+    source: StartSource,
+    expected_generation: Option<u64>,
+    expected_stop_epoch: Option<u64>,
+    expected_meta: Option<&ActiveTunnelMeta>,
 ) -> Result<(), String> {
     if state.shutdown.load(std::sync::atomic::Ordering::Acquire) {
         return Err("应用正在退出".into());
@@ -48,6 +66,11 @@ pub(crate) fn start_by_id(
         .find(|item| item.id == tunnel_id)
         .cloned()
         .ok_or("未找到 Tunnel")?;
+    if let Some(expected) = expected_meta
+        && !expected.same_route_in_config(&tunnel, &config)
+    {
+        return Err("配置已变更，请刷新后重试".into());
+    }
     if source == StartSource::Manual {
         if !tunnel.enabled {
             return Err("Tunnel 已禁用".into());

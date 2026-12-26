@@ -80,9 +80,12 @@ export type SshConfigHostCandidate = {
 export type ActiveInstance = {
   instanceId: number;
   tunnelId: string;
+  tunnelKind?: TunnelType;
   name: string;
   localListen: string;
   targetSummary: string;
+  listenEndpoint?: string;
+  targetEndpoint?: string;
   state: string;
   removedFromConfig: boolean;
   configDrift?: string;
@@ -100,6 +103,7 @@ export type Snapshot = {
   scheduler?: { active: number; pending: number; limit: number };
   config: { settings: Settings; hosts: Host[]; tunnels: Tunnel[] };
   statuses: Record<string, Status>;
+  statusesById?: Record<string, Status>;
   activeInstances?: ActiveInstance[];
 };
 
@@ -133,9 +137,14 @@ export type TunnelForm = {
   kind: TunnelType;
   localHost: string;
   localPort: number;
-  reverseLocalPort: string;
   remoteHost: string;
   remotePort: number;
+  reverseLocalHost: string;
+  reverseLocalPort: string;
+  reverseRemoteHost: string;
+  reverseRemotePort: number;
+  dynamicListenHost: string;
+  dynamicListenPort: number;
   gatewayPorts: boolean;
   autoStart: boolean;
   autoReconnect: boolean;

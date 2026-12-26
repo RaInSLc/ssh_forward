@@ -43,10 +43,13 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
         <option value="" disabled>选择服务器</option>
         {hosts.map((host) => <option key={host.id} value={host.name}>{host.name} ({host.username}@{host.hostname})</option>)}
       </select></label>
-      <div className="pair">{remote ? <Field label="本地目标地址" value={form.localHost}
-        set={(localHost) => patch({ localHost })} /> : <><label>本地监听地址<input
-          list="tunnel-local-host-options" value={form.localHost} required
-          onChange={(event) => patch({ localHost: event.target.value })} /></label>
+      <div className="pair">{remote ? <Field label="本地目标地址" value={form.reverseLocalHost}
+        set={(reverseLocalHost) => patch({ reverseLocalHost })} /> : <><label>本地监听地址<input
+          list="tunnel-local-host-options"
+          value={dynamic ? form.dynamicListenHost : form.localHost} required
+          onChange={(event) => patch(dynamic
+            ? { dynamicListenHost: event.target.value }
+            : { localHost: event.target.value })} /></label>
           <datalist id="tunnel-local-host-options">
             <option value="127.0.0.1">127.0.0.1 (仅本机 IPv4)</option>
             <option value="::1">::1 (仅本机 IPv6)</option>
@@ -58,24 +61,32 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
             placeholder="请输入本机目标端口，如 8080"
             onChange={(event) => patch({ reverseLocalPort: event.target.value })} /></label> : <Field
             label={dynamic ? "本地 SOCKS5 监听端口" : "本地监听端口"}
-            type="number" min={1} max={65535} step={1} value={form.localPort}
-            set={(localPort) => patch({ localPort: Number(localPort) })} />}
+            type="number" min={1} max={65535} step={1}
+            value={dynamic ? form.dynamicListenPort : form.localPort}
+            set={(value) => patch(dynamic
+              ? { dynamicListenPort: Number(value) }
+              : { localPort: Number(value) })} />}
         {!remote && <button type="button" className="inline-random-btn" title="随机分配一个空闲端口（仅填写，不保存）"
           onClick={() => void randomPort()}>随机</button>}</div></div>
       {conflict && !remote && <small className="field-hint field-hint-warn">
-        本地端口 {form.localHost}:{form.localPort} 已被转发「{conflict.name}」占用，两者无法同时启动，请改用其它端口。
+        本地端口 {dynamic ? form.dynamicListenHost : form.localHost}:{dynamic ? form.dynamicListenPort : form.localPort} 已被转发「{conflict.name}」占用，两者无法同时启动，请改用其它端口。
       </small>}
       {dynamic ? <div className="auth-hint-card"><p><strong>SOCKS5 动态代理使用提示：</strong></p>
-        <p>启动后配置 <code>socks5://{form.localHost}:{form.localPort}</code> 即可通过远端服务器访问网络。</p>
+        <p>启动后配置 <code>socks5://{form.dynamicListenHost}:{form.dynamicListenPort}</code> 即可通过远端服务器访问网络。</p>
       </div> : <div className="pair"><Field
         label={remote ? "远程绑定地址 (通常 0.0.0.0 或 127.0.0.1)" : "远端目标主机"}
-        value={form.remoteHost} set={(remoteHost) => patch({ remoteHost })} />
+        value={remote ? form.reverseRemoteHost : form.remoteHost}
+        set={(value) => patch(remote ? { reverseRemoteHost: value } : { remoteHost: value })} />
         <Field label={remote ? "远程绑定端口 (SSH 服务端监听)" : "远端目标端口"} type="number"
-          min={1} max={65535} step={1} value={form.remotePort}
-          set={(remotePort) => patch({ remotePort: Number(remotePort) })} /></div>}
-      {remote && <div className="auth-hint-card"><p><strong>Remote 监听范围由 SSH 服务端决定：</strong></p>
-        <p><code>0.0.0.0</code> 等非回环绑定需要服务端 <code>sshd</code> 允许 <code>GatewayPorts</code>；
-          本控件不会改写本地目标地址。</p></div>}
+          min={1} max={65535} step={1}
+          value={remote ? form.reverseRemotePort : form.remotePort}
+          set={(value) => patch(remote
+            ? { reverseRemotePort: Number(value) }
+            : { remotePort: Number(value) })} /></div>}
+      {remote && <div className="auth-hint-card">
+        <p><strong>方向预览：</strong><code>远端 B ({form.reverseRemoteHost}:{form.reverseRemotePort}) → 本机 ({form.reverseLocalHost}:{form.reverseLocalPort || "未填"})</code></p>
+        <p><strong>Remote 监听范围由 SSH 服务端决定：</strong><code>0.0.0.0</code> 等非回环绑定需要服务端 <code>sshd</code> 允许 <code>GatewayPorts</code>；本控件不会改写本地目标地址。</p>
+      </div>}
       {local && <div className="browser-access">
         <Field label="访问路径 / 安全码（可选）" value={form.browserPath} required={false}
           set={(browserPath) => patch({ browserPath })} />

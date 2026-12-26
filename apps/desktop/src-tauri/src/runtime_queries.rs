@@ -94,9 +94,12 @@ impl ActiveTunnelMeta {
 pub(crate) struct ActiveInstance {
     pub(crate) instance_id: u64,
     pub(crate) tunnel_id: String,
+    pub(crate) tunnel_kind: TunnelType,
     pub(crate) name: String,
     pub(crate) local_listen: String,
     pub(crate) target_summary: String,
+    pub(crate) listen_endpoint: String,
+    pub(crate) target_endpoint: String,
     pub(crate) state: String,
     pub(crate) removed_from_config: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,30 +183,42 @@ impl<F> RuntimeStore<F> {
                     RuntimePhase::Starting { generation, .. }
                     | RuntimePhase::Running { generation, .. }
                     | RuntimePhase::Stopping { generation, .. } => *generation,
+                    RuntimePhase::Reconnecting { .. } => 0,
                     _ => return None,
                 };
                 let meta = entry.meta.as_ref()?;
                 let current_tunnel = config.tunnels.iter().find(|item| item.id == *id);
                 let removed_from_config = current_tunnel.is_none();
+                let local_endpoint = format!("{}:{}", meta.local_host, meta.local_port);
+                let target_summary = meta.target_summary();
+                let (listen_endpoint, target_endpoint) = match meta.kind {
+                    TunnelType::Remote => (
+                        format!("远端 B ({target_summary})"),
+                        format!("本机 ({local_endpoint})"),
+                    ),
+                    TunnelType::Dynamic => (local_endpoint.clone(), "SOCKS5 动态代理".into()),
+                    TunnelType::Local => (local_endpoint.clone(), target_summary.clone()),
+                };
                 let config_drift = if let Some(tunnel) = current_tunnel {
                     (!meta.same_route_in_config(tunnel, config)).then(|| {
                         format!(
-                            "运行中参数 ({}:{}) 与当前配置不一致，停止重启后按新配置生效",
-                            meta.local_host, meta.local_port
+                            "运行中参数 ({listen_endpoint} → {target_endpoint}) 与当前配置不一致，停止重启后按新配置生效"
                         )
                     })
                 } else {
                     Some(format!(
-                        "该实例 ({}:{}) 已从配置文件移除，但仍在后台运行",
-                        meta.local_host, meta.local_port
+                        "该实例 ({listen_endpoint} → {target_endpoint}) 已从配置文件移除，但仍在后台运行"
                     ))
                 };
                 Some(ActiveInstance {
                     instance_id,
                     tunnel_id: id.clone(),
+                    tunnel_kind: meta.kind,
                     name: meta.name.clone(),
-                    local_listen: format!("{}:{}", meta.local_host, meta.local_port),
-                    target_summary: meta.target_summary(),
+                    local_listen: local_endpoint,
+                    target_summary,
+                    listen_endpoint,
+                    target_endpoint,
                     state: self.status(id)?.state,
                     removed_from_config,
                     config_drift,
@@ -222,6 +237,7 @@ impl<F> RuntimeStore<F> {
                 RuntimePhase::Starting { generation, .. }
                 | RuntimePhase::Running { generation, .. }
                 | RuntimePhase::Stopping { generation, .. } => Some(*generation),
+                RuntimePhase::Reconnecting { .. } => Some(0),
                 _ => None,
             });
             if current != Some(expected) {

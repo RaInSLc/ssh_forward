@@ -1,22 +1,30 @@
 import type { Host, HostForm, Settings, SettingsForm, Theme, Tunnel, TunnelForm, ViewMode } from "./types";
 
-export const tunnelFormFrom = (tunnel: Tunnel, hostName: string, nameOverride?: string): TunnelForm => ({
-  name: nameOverride ?? tunnel.name,
-  hostName,
-  kind: tunnel.type ?? "local",
-  localHost: tunnel.local.host,
-  localPort: tunnel.local.port,
-  reverseLocalPort: tunnel.type === "remote" ? String(tunnel.local.port) : "",
-  remoteHost: tunnel.remote?.host ?? "127.0.0.1",
-  remotePort: tunnel.remote?.port ?? 8888,
-  gatewayPorts: tunnel.gateway_ports ?? false,
-  autoStart: tunnel.auto_start ?? false,
-  autoReconnect: tunnel.auto_reconnect ?? true,
-  autoOpenBrowser: tunnel.auto_open_browser ?? false,
-  browserPath: tunnel.browser_path ?? "",
-  enabled: tunnel.enabled ?? true,
-  customOptionsText: (tunnel.custom_options ?? []).join("\n"),
-});
+export const tunnelFormFrom = (tunnel: Tunnel, hostName: string, nameOverride?: string): TunnelForm => {
+  const kind = tunnel.type ?? "local";
+  return {
+    name: nameOverride ?? tunnel.name,
+    hostName,
+    kind,
+    localHost: kind === "local" ? tunnel.local.host : "127.0.0.1",
+    localPort: kind === "local" ? tunnel.local.port : 18888,
+    remoteHost: kind === "local" ? (tunnel.remote?.host ?? "127.0.0.1") : "127.0.0.1",
+    remotePort: kind === "local" ? (tunnel.remote?.port ?? 8888) : 8888,
+    reverseLocalHost: kind === "remote" ? tunnel.local.host : "127.0.0.1",
+    reverseLocalPort: kind === "remote" ? String(tunnel.local.port) : "",
+    reverseRemoteHost: kind === "remote" ? (tunnel.remote?.host ?? "127.0.0.1") : "127.0.0.1",
+    reverseRemotePort: kind === "remote" ? (tunnel.remote?.port ?? 8888) : 8888,
+    dynamicListenHost: kind === "dynamic" ? tunnel.local.host : "127.0.0.1",
+    dynamicListenPort: kind === "dynamic" ? tunnel.local.port : 18888,
+    gatewayPorts: tunnel.gateway_ports ?? false,
+    autoStart: tunnel.auto_start ?? false,
+    autoReconnect: tunnel.auto_reconnect ?? true,
+    autoOpenBrowser: tunnel.auto_open_browser ?? false,
+    browserPath: tunnel.browser_path ?? "",
+    enabled: tunnel.enabled ?? true,
+    customOptionsText: (tunnel.custom_options ?? []).join("\n"),
+  };
+};
 
 export const buildHostInput = (
   hostForm: HostForm,
@@ -51,19 +59,38 @@ export const buildHostInput = (
 
 export const buildTunnelInput = (tunnelForm: TunnelForm) => {
   const kind = tunnelForm.kind;
-  const dynamic = kind === "dynamic";
   const options = tunnelForm.customOptionsText
     .split("\n")
     .map((item) => item.trim())
     .filter(Boolean);
+  const localHost = kind === "remote"
+    ? tunnelForm.reverseLocalHost
+    : kind === "dynamic"
+      ? tunnelForm.dynamicListenHost
+      : tunnelForm.localHost;
+  const localPort = kind === "remote"
+    ? Number(tunnelForm.reverseLocalPort)
+    : kind === "dynamic"
+      ? Number(tunnelForm.dynamicListenPort)
+      : Number(tunnelForm.localPort);
+  const remoteHost = kind === "dynamic"
+    ? null
+    : kind === "remote"
+      ? tunnelForm.reverseRemoteHost
+      : tunnelForm.remoteHost;
+  const remotePort = kind === "dynamic"
+    ? null
+    : kind === "remote"
+      ? Number(tunnelForm.reverseRemotePort)
+      : Number(tunnelForm.remotePort);
   return {
     name: tunnelForm.name,
     hostName: tunnelForm.hostName,
     kind,
-    localHost: tunnelForm.localHost,
-    localPort: kind === "remote" ? Number(tunnelForm.reverseLocalPort) : Number(tunnelForm.localPort),
-    remoteHost: dynamic ? null : tunnelForm.remoteHost,
-    remotePort: dynamic ? null : Number(tunnelForm.remotePort),
+    localHost,
+    localPort,
+    remoteHost,
+    remotePort,
     gatewayPorts: tunnelForm.gatewayPorts,
     customOptions: options.length ? options : null,
     autoStart: tunnelForm.autoStart,
@@ -85,7 +112,10 @@ export const newHost = (): HostForm => ({
 
 export const newTunnel = (): TunnelForm => ({
   name: "", hostName: "", kind: "local", localHost: "127.0.0.1",
-  localPort: 18888, reverseLocalPort: "", remoteHost: "127.0.0.1", remotePort: 8888,
+  localPort: 18888, remoteHost: "127.0.0.1", remotePort: 8888,
+  reverseLocalHost: "127.0.0.1", reverseLocalPort: "",
+  reverseRemoteHost: "127.0.0.1", reverseRemotePort: 8888,
+  dynamicListenHost: "127.0.0.1", dynamicListenPort: 18888,
   gatewayPorts: false, autoStart: false, autoReconnect: true,
   autoOpenBrowser: false, browserPath: "", enabled: true, customOptionsText: "",
 });
