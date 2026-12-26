@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.46] - 2026-12-26
+
+### Fixed
+- **macOS 条件编译 Clippy 修复**：将 `apps/desktop/src-tauri/src/terminal.rs` 中仅用于 Windows 托管控制台会话的 `ssh_forward_ssh::ConnectionSpec` 导入限定为 `#[cfg(windows)]`，消除 macOS 构建时的 `unused_imports` Clippy 阻断。
+
 ## [0.1.45] - 2026-12-26
 
 ### Fixed

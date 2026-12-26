@@ -2,7 +2,9 @@ use std::process::Command;
 
 use ssh_forward_config::{AuthType, Config, Host, load};
 use ssh_forward_core::known_hosts_path;
-use ssh_forward_ssh::{ConnectionSpec, interactive_ssh_arguments};
+#[cfg(windows)]
+use ssh_forward_ssh::ConnectionSpec;
+use ssh_forward_ssh::interactive_ssh_arguments;
 use tauri::State;
 
 use crate::runtime::AppState;
