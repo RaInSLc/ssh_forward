@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.48] - 2026-12-26
+
+### Fixed
+- **P1-2 提交边界原子核对与错误区分**：`ssh_forward_config::save_with_baseline` 在临时文件落盘同步后、`fs::rename` 原子替换前的最终边界再次校验原件字节，压缩外部非协作修改窗口；`with_locked_config` 区分 `NotFound` 与真实 IO 错误，避免吞掉权限或系统读取异常。
+- **P1-3 批量防换标、重连独立编号、全参数二次校对与实例级诊断/打开**：`useBatchActions` 在发起时锁定 `configGeneration` 与活动 `instanceId`，预读发现修订变更时中止启动且批量停止仅作用于有活动实例的条目；`RuntimePhase::Reconnecting` 分配单调递增非零 `generation`；`ActiveTunnelMeta` 增补全局 `host_key_policy` / `connect_timeout_seconds` 及各跳非敏感认证摘要；`open_tunnel_in_browser` 与 `check_tunnel_health` 按运行中实际端点执行并提示漂移。
+- **P1-4 设置导入策略保护、扫描代次与切换原子快照**：导入主机刷新后仅在后端设置未变化时同步 `settingsBaseRef.generation`，防止旧草稿覆盖外部已生效的 `strict` 策略；`SettingsFormModal` 扫描 `~/.ssh/config` 绑定请求代次；`set_config_path` 直接从已校验配置构建快照，避免切换后二次读盘失败导致前后台分离与文件恢复后误自启。
+- **P2 转发表单方向提示清理**：移除 `TunnelFormModal` 底部冗余且引用旧字段的反向流量方向提示，保留上方独立端点预览。
+
 ## [0.1.47] - 2026-12-26
 
 ### Fixed

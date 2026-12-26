@@ -97,9 +97,10 @@ pub(crate) fn set_config_path(
         return Err("切换配置文件前必须停止所有 Tunnel".into());
     }
     save_config_path(&app, &candidate)?;
-    state
+    let generation = state
         .config_generation
-        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+        + 1;
     state
         .auto_start_epoch
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -107,14 +108,14 @@ pub(crate) fn set_config_path(
         .config_seen_on_disk
         .store(true, std::sync::atomic::Ordering::Release);
     if let Ok(mut cached) = state.last_known_config.lock() {
-        *cached = Some(loaded);
+        *cached = Some(loaded.clone());
     }
     runtime.clear_inactive();
-    *path_guard = candidate;
+    *path_guard = candidate.clone();
     drop(runtime);
     drop(path_guard);
     supervisor::clear_pending(&state);
-    load_snapshot(&state)
+    crate::snapshot::build_snapshot_from_loaded(&state, &candidate, loaded, generation)
 }
 
 #[tauri::command]
@@ -345,7 +346,14 @@ pub(crate) fn open_tunnel_in_browser(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let (_, _, tunnel) = tunnel_by_name(&state, &name)?;
+    let (_, _, mut tunnel) = tunnel_by_name(&state, &name)?;
+    if let Ok(runtime) = state.runtime.lock()
+        && runtime.is_active(&tunnel.id)
+        && let Some(meta) = runtime.meta(&tunnel.id)
+    {
+        tunnel.local.host = meta.local_host.clone();
+        tunnel.local.port = meta.local_port;
+    }
     open_in_browser(&tunnel)
 }
 
@@ -354,10 +362,17 @@ pub(crate) async fn stop_tunnel(
     name: String,
     id: Option<String>,
     instance_id: Option<u64>,
+    expected_stop_epoch: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if let Some(expected) = expected_stop_epoch {
+            let current = state.stop_epoch.load(std::sync::atomic::Ordering::Acquire);
+            if current != expected {
+                return Err("停止操作已过期，请刷新后重试".into());
+            }
+        }
         let tunnel_id = crate::snapshot::resolve_tunnel_id_for_stop(&state, id.as_deref(), &name)?;
         stop_by_id(&state, &tunnel_id, instance_id)
     })

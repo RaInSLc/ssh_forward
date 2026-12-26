@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { Snapshot, Tunnel } from "../types";
+import type { ActiveInstance, Snapshot, Tunnel } from "../types";
 
 type BatchCommand = "start_tunnel" | "stop_tunnel";
 
@@ -44,7 +44,13 @@ export function useBatchActions(
   const [retry, setRetry] = useState<{ command: BatchCommand; items: Tunnel[] } | null>(null);
   const [result, setResult] = useState("");
 
-  const run = async (command: BatchCommand, items: Tunnel[], initialStopEpoch?: number) => {
+  const run = async (
+    command: BatchCommand,
+    items: Tunnel[],
+    initialStopEpoch?: number,
+    initialGeneration?: number,
+    initialInstances?: ActiveInstance[],
+  ) => {
     if (lock.current || !items.length) return;
     if (actionLock.current) {
       setResult("其他操作进行中，请稍后再试");
@@ -69,8 +75,18 @@ export function useBatchActions(
         setResult("批量操作已取消：状态已变化，请重新操作");
         return;
       }
+      if (
+        command === "start_tunnel"
+        && initialGeneration !== undefined
+        && latest.configGeneration !== undefined
+        && latest.configGeneration !== initialGeneration
+      ) {
+        setRetry(null);
+        setResult("批量操作已取消：配置已变更，请刷新后重试");
+        return;
+      }
       setRetry(null);
-      const queue: Tunnel[] = [];
+      const queue: { tunnel: Tunnel; instanceId?: number }[] = [];
       for (const selected of items) {
         if (cancel.current) break;
         const tunnel = latest.config.tunnels.find((item) => item.id === selected.id);
@@ -79,14 +95,24 @@ export function useBatchActions(
           ? (latest.statusesById ? latest.statusesById[tunnel.id] : latest.statuses[tunnel.name])
           : undefined;
         const state = status?.state ?? "stopped";
+        const capturedInstance = initialInstances?.find(
+          (item) => item.tunnelId === selected.id && !item.removedFromConfig,
+        );
+        const latestInstance = latest.activeInstances?.find(
+          (item) => item.tunnelId === selected.id && !item.removedFromConfig,
+        );
+        const stopInstanceId = initialInstances !== undefined
+          ? capturedInstance?.instanceId
+          : latestInstance?.instanceId;
+        const isStoppableState = state === "running" || state === "starting" || state === "reconnecting";
         const shouldSkip = !tunnel || (command === "start_tunnel"
-          ? !tunnel.enabled || !host?.enabled || state === "running" || state === "starting" || state === "reconnecting"
-          : state === "stopped");
+          ? !tunnel.enabled || !host?.enabled || isStoppableState
+          : !isStoppableState || (initialInstances !== undefined && stopInstanceId === undefined));
         if (shouldSkip) {
           skipped += 1;
           setProgress({ done: succeeded + skipped + cancelled + failures.length, total: items.length });
         } else {
-          queue.push(tunnel);
+          queue.push({ tunnel, instanceId: stopInstanceId });
         }
       }
 
@@ -95,7 +121,7 @@ export function useBatchActions(
         const activeNames: string[] = [];
         const activeByHost = new Map<string, number>();
         const hostKeysOf = (tunnel: Tunnel) => tunnelHostKeys(tunnel, latest.config.hosts);
-        const canDispatch = (tunnel: Tunnel) => hostKeysOf(tunnel)
+        const canDispatch = (entry: { tunnel: Tunnel; instanceId?: number }) => hostKeysOf(entry.tunnel)
           .every((key) => (activeByHost.get(key) ?? 0) < MAX_HOST_CONCURRENCY);
         let activeTotal = 0;
         const syncInFlight = () => {
@@ -114,7 +140,7 @@ export function useBatchActions(
             while (activeTotal < MAX_GLOBAL_CONCURRENCY && pending.length > 0) {
               const nextIndex = pending.findIndex(canDispatch);
               if (nextIndex < 0) break;
-              const [tunnel] = pending.splice(nextIndex, 1);
+              const [{ tunnel, instanceId }] = pending.splice(nextIndex, 1);
               const keys = hostKeysOf(tunnel);
               activeTotal += 1;
               for (const key of keys) {
@@ -123,15 +149,12 @@ export function useBatchActions(
               activeNames.push(tunnel.name);
               syncInFlight();
 
-              const activeInstance = latest.activeInstances?.find(
-                (item) => item.tunnelId === tunnel.id && !item.removedFromConfig,
-              );
               const payload = command === "start_tunnel"
                 ? { id: tunnel.id, name: tunnel.name, expectedStopEpoch: latest.stopEpoch, expectedGeneration: latest.configGeneration }
                 : {
                   id: tunnel.id,
                   name: tunnel.name,
-                  ...(activeInstance ? { instanceId: activeInstance.instanceId } : {}),
+                  ...(instanceId !== undefined ? { instanceId } : {}),
                   ...(latest.stopEpoch !== undefined ? { expectedStopEpoch: latest.stopEpoch } : {}),
                 };
               void invoke(command, payload)

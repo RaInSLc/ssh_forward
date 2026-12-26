@@ -131,6 +131,15 @@ fn redact_snapshot_config(mut config: Config) -> Config {
 
 pub(crate) fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
     let (path, config, config_generation) = load_active_config(state)?;
+    build_snapshot_from_loaded(state, &path, config, config_generation)
+}
+
+pub(crate) fn build_snapshot_from_loaded(
+    state: &AppState,
+    path: &std::path::Path,
+    config: Config,
+    config_generation: u64,
+) -> Result<Snapshot, String> {
     let (statuses, statuses_by_id_map, active_instances) = state
         .runtime
         .lock()
@@ -154,7 +163,7 @@ pub(crate) fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
         version: env!("CARGO_PKG_VERSION").into(),
         platform: platform_name().into(),
         supports_password_auth: cfg!(windows),
-        known_hosts_path: known_hosts_path(&path).display().to_string(),
+        known_hosts_path: known_hosts_path(path).display().to_string(),
         config: redact_snapshot_config(config),
         statuses,
         statuses_by_id: statuses_by_id_map,

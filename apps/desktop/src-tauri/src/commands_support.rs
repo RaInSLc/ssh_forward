@@ -27,17 +27,26 @@ pub(crate) fn with_locked_config<T>(
         return Err("配置文件已切换，请刷新后重试".into());
     }
     let _guard = ConfigLock::acquire(&path).map_err(|error| error.to_string())?;
-    let initial_bytes = std::fs::read(&path).ok();
+    let initial_bytes = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("读取配置文件失败：{error}")),
+    };
     let (mut config, generation) = crate::snapshot::read_and_track_config(state, &path)?;
     if expected_generation.is_some_and(|expected| expected != generation) {
         return Err("配置已变更，请刷新后重试".into());
     }
     let value = mutate(&path, &mut config)?;
-    let current_bytes = std::fs::read(&path).ok();
+    let current_bytes = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("核对配置文件状态失败：{error}")),
+    };
     if current_bytes != initial_bytes {
         return Err("配置文件在操作期间被外部修改或移走，已中止写入以保护外部变更".into());
     }
-    ssh_forward_config::save(&path, &config).map_err(|error| error.to_string())?;
+    ssh_forward_config::save_with_baseline(&path, &config, initial_bytes.as_deref())
+        .map_err(|error| error.to_string())?;
     state
         .config_seen_on_disk
         .store(true, std::sync::atomic::Ordering::Release);

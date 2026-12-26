@@ -1,7 +1,7 @@
 use std::{sync::atomic::Ordering, time::Instant};
 
 use serde::Serialize;
-use ssh_forward_config::{Config, Host, Tunnel, TunnelType};
+use ssh_forward_config::{AuthType, Config, Host, HostKeyPolicy, Tunnel, TunnelType};
 
 use super::{
     RuntimeEntry, RuntimePhase, RuntimeStore, StopSignal, TunnelStatus, retry_message,
@@ -16,6 +16,10 @@ pub(crate) struct HostHopSummary {
     pub(crate) hostname: String,
     pub(crate) port: u16,
     pub(crate) username: String,
+    pub(crate) auth_kind: AuthType,
+    pub(crate) private_key: Option<String>,
+    pub(crate) certificate_file: Option<String>,
+    pub(crate) identities_only: Option<bool>,
     pub(crate) jump_host_id: Option<String>,
     pub(crate) proxy_command: Option<String>,
 }
@@ -27,6 +31,10 @@ impl HostHopSummary {
             hostname: host.hostname.clone(),
             port: host.port,
             username: host.username.clone(),
+            auth_kind: host.auth.kind.clone(),
+            private_key: host.auth.private_key.clone(),
+            certificate_file: host.certificate_file.clone(),
+            identities_only: host.identities_only,
             jump_host_id: host.jump_host_id.clone(),
             proxy_command: host.proxy_command.clone(),
         }
@@ -43,6 +51,8 @@ pub(crate) struct ActiveTunnelMeta {
     pub(crate) local_port: u16,
     pub(crate) remote_host: Option<String>,
     pub(crate) remote_port: Option<u16>,
+    pub(crate) host_key_policy: HostKeyPolicy,
+    pub(crate) connect_timeout_seconds: u16,
     pub(crate) target_hop: Option<HostHopSummary>,
     pub(crate) jump_hop: Option<HostHopSummary>,
 }
@@ -61,6 +71,8 @@ impl ActiveTunnelMeta {
             local_port: tunnel.local.port,
             remote_host: tunnel.remote.as_ref().map(|item| item.host.clone()),
             remote_port: tunnel.remote.as_ref().map(|item| item.port),
+            host_key_policy: config.settings.host_key_policy,
+            connect_timeout_seconds: config.settings.connect_timeout_seconds,
             target_hop: target.map(HostHopSummary::from_host),
             jump_hop: jump.map(HostHopSummary::from_host),
         }
@@ -74,6 +86,8 @@ impl ActiveTunnelMeta {
             && self.local_port == current.local_port
             && self.remote_host == current.remote_host
             && self.remote_port == current.remote_port
+            && self.host_key_policy == current.host_key_policy
+            && self.connect_timeout_seconds == current.connect_timeout_seconds
             && self.target_hop == current.target_hop
             && self.jump_hop == current.jump_hop
     }
@@ -120,7 +134,9 @@ impl<F> RuntimeStore<F> {
                 channel_warning.clone(),
             ),
             RuntimePhase::Stopping { .. } => status("stopping", None, None),
-            RuntimePhase::Reconnecting { due, reason, alert } => status(
+            RuntimePhase::Reconnecting {
+                due, reason, alert, ..
+            } => status(
                 "reconnecting",
                 Some(retry_message(reason, *due)),
                 Some(alert.as_str().into()),
@@ -182,8 +198,8 @@ impl<F> RuntimeStore<F> {
                 let instance_id = match &entry.phase {
                     RuntimePhase::Starting { generation, .. }
                     | RuntimePhase::Running { generation, .. }
-                    | RuntimePhase::Stopping { generation, .. } => *generation,
-                    RuntimePhase::Reconnecting { .. } => 0,
+                    | RuntimePhase::Stopping { generation, .. }
+                    | RuntimePhase::Reconnecting { generation, .. } => *generation,
                     _ => return None,
                 };
                 let meta = entry.meta.as_ref()?;
@@ -236,8 +252,8 @@ impl<F> RuntimeStore<F> {
             let current = self.entries.get(id).and_then(|entry| match &entry.phase {
                 RuntimePhase::Starting { generation, .. }
                 | RuntimePhase::Running { generation, .. }
-                | RuntimePhase::Stopping { generation, .. } => Some(*generation),
-                RuntimePhase::Reconnecting { .. } => Some(0),
+                | RuntimePhase::Stopping { generation, .. }
+                | RuntimePhase::Reconnecting { generation, .. } => Some(*generation),
                 _ => None,
             });
             if current != Some(expected) {
@@ -301,6 +317,7 @@ impl<F> RuntimeStore<F> {
 pub(super) fn schedule_or_error<F>(
     id: &str,
     entry: &mut RuntimeEntry<F>,
+    generation: u64,
     error: String,
     reconnect: bool,
     stage: crate::retry::ErrorStage,
@@ -320,6 +337,7 @@ pub(super) fn schedule_or_error<F>(
         } else {
             entry.reconnect_count = entry.reconnect_count.saturating_add(1);
             entry.phase = RuntimePhase::Reconnecting {
+                generation,
                 due: now + crate::retry::retry_delay(id, entry.attempt),
                 reason: error,
                 alert,

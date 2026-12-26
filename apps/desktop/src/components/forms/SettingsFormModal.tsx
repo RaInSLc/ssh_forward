@@ -22,8 +22,10 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
   const [toolsBusy, setToolsBusy] = useState(false);
   const prefsDirtyRef = useRef(false);
   const prefsRequestIdRef = useRef(0);
+  const scanRequestIdRef = useRef(0);
 
   useEffect(() => {
+    scanRequestIdRef.current += 1;
     setImportCandidates([]);
   }, [activePath]);
 
@@ -64,16 +66,19 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
   };
 
   const scanSshConfig = async () => {
+    const scanId = ++scanRequestIdRef.current;
     setToolsBusy(true);
     setToolsMessage("");
     try {
       const list = await invoke<SshConfigHostCandidate[]>("import_ssh_config_hosts");
+      if (scanId !== scanRequestIdRef.current) return;
       setImportCandidates(list);
       setToolsMessage(list.length ? `已从 ~/.ssh/config 发现 ${list.length} 台主机，可点击单条导入` : "~/.ssh/config 中没有可导入的主机条目");
     } catch (err) {
+      if (scanId !== scanRequestIdRef.current) return;
       setToolsMessage(String(err));
     } finally {
-      setToolsBusy(false);
+      if (scanId === scanRequestIdRef.current) setToolsBusy(false);
     }
   };
 

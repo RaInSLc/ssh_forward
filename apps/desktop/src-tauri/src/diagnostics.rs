@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use ssh_forward_config::{Config, Host, Tunnel, TunnelType, load};
+use ssh_forward_config::{Config, Host, Tunnel, TunnelType};
 use ssh_forward_core::tunnel_log_path;
 use ssh_forward_ssh::rotated_log_path;
 use tauri::State;
@@ -71,28 +71,45 @@ fn build_tunnel_health_report(
     name: &str,
     probe_http: bool,
 ) -> Result<String, String> {
-    let path = state
-        .config_path
-        .lock()
-        .map_err(|_| "配置路径锁不可用")?
-        .clone();
-    let config = load(&path).map_err(|error| error.to_string())?;
+    let (_, config, _) = crate::snapshot::load_active_config(state)?;
     let tunnel = config
         .tunnels
         .iter()
         .find(|item| item.name == name)
         .ok_or_else(|| format!("未找到 Tunnel '{name}'"))?;
-    let status = state
-        .runtime
-        .lock()
-        .map_err(|_| "Tunnel 运行时锁不可用")?
-        .status(&tunnel.id);
-    Ok(format_health_report(
-        &config,
-        tunnel,
-        status.as_ref(),
-        probe_http,
-    ))
+    let (status, active_meta) = {
+        let runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
+        (
+            runtime.status(&tunnel.id),
+            runtime
+                .is_active(&tunnel.id)
+                .then(|| runtime.meta(&tunnel.id).cloned())
+                .flatten(),
+        )
+    };
+    let mut effective_tunnel = tunnel.clone();
+    let mut drift_banner = None;
+    if let Some(meta) = active_meta
+        && !meta.same_route_in_config(tunnel, &config)
+    {
+        effective_tunnel.local.host = meta.local_host.clone();
+        effective_tunnel.local.port = meta.local_port;
+        if let (Some(rh), Some(rp)) = (&meta.remote_host, meta.remote_port) {
+            effective_tunnel.remote = Some(ssh_forward_config::Endpoint {
+                host: rh.clone(),
+                port: rp,
+            });
+        }
+        drift_banner = Some(format!(
+            "[运行实例与配置不一致]\n当前仍按运行中端点 ({}:{}) 检查；配置文件已修改为 ({}:{})，重启隧道后生效。\n",
+            meta.local_host, meta.local_port, tunnel.local.host, tunnel.local.port
+        ));
+    }
+    let report = format_health_report(&config, &effective_tunnel, status.as_ref(), probe_http);
+    Ok(match drift_banner {
+        Some(banner) => format!("{banner}\n{report}"),
+        None => report,
+    })
 }
 
 fn format_health_report(

@@ -124,6 +124,8 @@ describe("P1-4 / P1-5 前端防竞态回归", () => {
     expect((screen.getByLabelText("本地目标地址") as HTMLInputElement).value).toBe("127.0.0.2");
     expect((screen.getByLabelText("本地目标端口") as HTMLInputElement).value).toBe("9020");
     expect((screen.getByLabelText(/远程绑定端口/) as HTMLInputElement).value).toBe("8824");
+    expect(screen.queryByText(/8121/)).toBeNull();
+    expect(screen.getByText(/127\.0\.0\.1:8824.*127\.0\.0\.2:9020/)).toBeTruthy();
   });
 
   it("校验配置期间按 Esc 关闭弹窗后重开设置，按钮恢复可用", async () => {
@@ -167,5 +169,39 @@ describe("P1-4 / P1-5 前端防竞态回归", () => {
     expect(screen.getByRole("button", { name: "停止实例" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
     expect(screen.getAllByRole("button", { name: "启动" }).length).toBeGreaterThan(0);
+  });
+
+  it("导入主机后若外部设置已变为严格策略，旧设置草稿仍以旧修订被拒而非覆盖新策略", async () => {
+    let snapCalls = 0;
+    const oldSnap = makeSnapshot("D:/a.json", 10, 1);
+    const strictSnap = {
+      ...makeSnapshot("D:/a.json", 48, 2),
+      config: {
+        ...makeSnapshot("D:/a.json", 48, 2).config,
+        settings: { ...makeSnapshot("D:/a.json", 48, 2).config.settings, host_key_policy: "strict" as const },
+      },
+    };
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_app_preferences") return Promise.resolve({ closeToTray: true, autoLaunch: false });
+      if (command === "get_snapshot") {
+        snapCalls += 1;
+        return Promise.resolve(snapCalls === 1 ? oldSnap : strictSnap);
+      }
+      if (command === "import_ssh_config_hosts") {
+        return Promise.resolve([{ name: "imported", hostname: "10.0.0.5", port: 22, username: "ops" }]);
+      }
+      return Promise.resolve(undefined);
+    });
+    render(<App />);
+    await screen.findByText("server");
+    fireEvent.click(screen.getByRole("button", { name: "全局网络与保活设置" }));
+    fireEvent.change(screen.getByLabelText("连接超时时间 (ConnectTimeout，秒)"), { target: { value: "13" } });
+    fireEvent.click(screen.getByRole("button", { name: "从 ~/.ssh/config 导入" }));
+    await screen.findByRole("button", { name: "导入" });
+    fireEvent.click(screen.getByRole("button", { name: "导入" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_host", expect.anything()));
+    fireEvent.click(screen.getByRole("button", { name: "保存全局设置" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_settings",
+      expect.objectContaining({ expectedGeneration: 1 })));
   });
 });

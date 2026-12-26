@@ -126,7 +126,6 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
         </div>}
       </div>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      {remote && <p className="field-hint">流量方向：远端 B({form.remoteHost}:{form.remotePort}) -&gt; 本机({form.localHost}:{form.reverseLocalPort})</p>}
       <div className="form-actions tunnel-form-footer">{editing && <button type="button" className="danger"
         onClick={() => void remove(editing)}>删除 Tunnel</button>}
         <div className="tunnel-form-decisions">

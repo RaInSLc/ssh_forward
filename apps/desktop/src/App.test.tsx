@@ -461,7 +461,8 @@ describe("隧道状态与展示模型", () => {
     expect(screen.getByText(/成功 1，跳过 0，失败 0/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "批量停止" }));
-    await waitFor(() => expect(invoke.mock.calls.filter(([command]) => command === "stop_tunnel")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText(/成功 0，跳过 1，失败 0/)).toBeTruthy());
+    expect(invoke.mock.calls.filter(([command]) => command === "stop_tunnel")).toHaveLength(0);
   });
 
   it("Remote 在卡片和表格统一显示远端绑定到本地目标且不称公网", async () => {

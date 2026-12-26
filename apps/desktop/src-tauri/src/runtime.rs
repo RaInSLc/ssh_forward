@@ -48,6 +48,7 @@ enum RuntimePhase<F> {
         done: StopSignal,
     },
     Reconnecting {
+        generation: u64,
         due: Instant,
         reason: String,
         alert: crate::retry::AlertKind,
@@ -186,6 +187,8 @@ impl<F> RuntimeStore<F> {
         reconnect: bool,
         now: Instant,
     ) {
+        let next_gen = self.next_generation;
+        self.next_generation += 1;
         let Some(entry) = self.entries.get_mut(id) else {
             return;
         };
@@ -196,6 +199,7 @@ impl<F> RuntimeStore<F> {
         schedule_or_error(
             id,
             entry,
+            next_gen,
             error,
             reconnect,
             crate::retry::ErrorStage::Startup,
@@ -230,6 +234,8 @@ impl<F> RuntimeStore<F> {
     }
 
     pub(crate) fn fail_spawn(&mut self, id: &str, error: String, reconnect: bool, now: Instant) {
+        let next_gen = self.next_generation;
+        self.next_generation += 1;
         let entry = self
             .entries
             .entry(id.into())
@@ -248,6 +254,7 @@ impl<F> RuntimeStore<F> {
             schedule_or_error(
                 id,
                 entry,
+                next_gen,
                 error,
                 reconnect,
                 crate::retry::ErrorStage::Startup,
@@ -331,9 +338,13 @@ impl<F> RuntimeStore<F> {
                 None
             }
             Ok(false) => {
+                let next_gen = self.next_generation;
+                self.next_generation += 1;
+                let entry = self.entries.get_mut(id).expect("entry checked");
                 schedule_or_error(
                     id,
                     entry,
+                    next_gen,
                     reason,
                     reconnect,
                     crate::retry::ErrorStage::Running,
@@ -342,9 +353,13 @@ impl<F> RuntimeStore<F> {
                 None
             }
             Err(error) => {
+                let next_gen = self.next_generation;
+                self.next_generation += 1;
+                let entry = self.entries.get_mut(id).expect("entry checked");
                 schedule_or_error(
                     id,
                     entry,
+                    next_gen,
                     error,
                     reconnect,
                     crate::retry::ErrorStage::Running,

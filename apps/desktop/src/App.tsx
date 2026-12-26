@@ -79,6 +79,7 @@ export default function App() {
   const hostBaseRef = useRef<{ id?: string; path?: string; generation?: number }>({});
   const tunnelBaseRef = useRef<{ id?: string; path?: string; generation?: number }>({});
   const settingsBaseRef = useRef<{ path?: string; generation?: number }>({});
+  const settingsSnapshotRef = useRef<SettingsForm | null>(null);
   const switchingConfigRef = useRef(false);
   const switchRequestIdRef = useRef(0);
   const activeConfigPathRef = useRef("");
@@ -156,7 +157,7 @@ export default function App() {
   };
   const batch = useBatchActions(async () => { await loadData(); }, actionLock, markTunnelsUsed);
   const runBatch = (command: "start_tunnel" | "stop_tunnel", items: Tunnel[]) =>
-    batch.run(command, items, snapshot?.stopEpoch);
+    batch.run(command, items, snapshot?.stopEpoch, snapshot?.configGeneration, snapshot?.activeInstances);
   const tunnelIds = tunnels.map((tunnel) => tunnel.id).join("\n");
 
   useEffect(() => {
@@ -376,21 +377,15 @@ export default function App() {
     try {
       const next = await invoke<Snapshot>("set_config_path", { path: configPath });
       if (switchId !== switchRequestIdRef.current) return;
-      ++snapshotRequestId.current; snapshotQueued.current = false;
-      activeConfigPathRef.current = next.path;
+      ++snapshotRequestId.current; snapshotQueued.current = false; activeConfigPathRef.current = next.path;
       settingsBaseRef.current = { path: next.path, generation: next.configGeneration };
-      setSnapshot(next); setConfigPath(next.path);
-      setUsage(usageRef.current);
-      shownAlerts.current.clear(); setAlerts([]);
-      setSettingsForm(settingsFromSnapshot(next.config.settings)); settingsDirty.current = false;
-      batch.reset(); setFormError(""); setConfigMessage("配置已切换并设为下次启动默认路径");
-      setNotice("配置已同步");
+      setSnapshot(next); setConfigPath(next.path); setUsage(usageRef.current); shownAlerts.current.clear(); setAlerts([]);
+      setSettingsForm(settingsFromSnapshot(next.config.settings)); settingsDirty.current = false; batch.reset();
+      setFormError(""); setConfigMessage("配置已切换并设为下次启动默认路径"); setNotice("配置已同步");
     } catch (error) {
       if (switchId === switchRequestIdRef.current) {
-        setConfigMessage(`切换配置失败：${String(error)}`);
-        activeConfigPathRef.current = "";
-        switchingConfigRef.current = false;
-        void loadData();
+        setConfigMessage(`切换配置失败：${String(error)}`); activeConfigPathRef.current = "";
+        switchingConfigRef.current = false; void loadData();
       }
     } finally { if (switchId === switchRequestIdRef.current) { switchingConfigRef.current = false; setSwitchingConfig(false); } }
   };
@@ -413,6 +408,7 @@ export default function App() {
     version={appVersion} hasUpdate={Boolean(updateAvailable)} openHost={openHost} openHostTerminal={openHostTerminal}
     openSettings={() => { settingsDirty.current = false; settingsInstanceRef.current += 1;
       settingsBaseRef.current = { path: snapshot?.path, generation: snapshot?.configGeneration };
+      settingsSnapshotRef.current = snapshot ? settingsFromSnapshot(snapshot.config.settings) : null;
       if (snapshot) { setSettingsForm(settingsFromSnapshot(snapshot.config.settings)); setConfigPath(snapshot.path); }
       setConfigMessage(""); setPanel("settings"); }}
     openAbout={() => setAboutOpen(true)} />
@@ -481,7 +477,11 @@ export default function App() {
       activePath={snapshot?.path} activeGeneration={snapshot?.configGeneration} switchingConfig={switchingConfig}
       configMessage={configMessage} configBusy={configBusy}
       knownHostsPath={snapshot?.knownHostsPath} validateConfig={validateConfigPath} switchConfig={switchConfigPath}
-      onHostsImported={async () => { const latest = await loadData(); if (latest) settingsBaseRef.current = { path: latest.path, generation: latest.configGeneration }; }} error={formError} close={closePanel} save={saveSettings} />}
+      onHostsImported={async () => { const latest = await loadData();
+        if (latest && latest.path === settingsBaseRef.current.path && settingsSnapshotRef.current !== null
+          && JSON.stringify(settingsFromSnapshot(latest.config.settings)) === JSON.stringify(settingsSnapshotRef.current)) {
+          settingsBaseRef.current = { path: latest.path, generation: latest.configGeneration };
+        } }} error={formError} close={closePanel} save={saveSettings} />}
     {diagnostics && <DiagnosticsModal diagnostics={diagnostics} loading={loadingDiagnostics}
       copied={copiedId === `diag-${diagnostics.tunnel}`} close={closeDiagnostics}
       copy={() => void copy(diagnostics.text, `diag-${diagnostics.tunnel}`)} />}
