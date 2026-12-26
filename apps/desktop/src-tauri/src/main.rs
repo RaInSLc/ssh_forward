@@ -2,6 +2,7 @@
 
 mod autostart;
 mod commands;
+mod commands_support;
 mod diagnostics;
 mod host_tools;
 mod inputs;

@@ -83,41 +83,6 @@ pub(crate) struct AppState {
     pub(crate) tray_ready: Arc<AtomicBool>,
 }
 
-/// 隧道启动时记录的非敏感元数据摘要，用于配置漂移对比与外部删除后保持管理可见。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ActiveTunnelMeta {
-    pub(crate) name: String,
-    pub(crate) host_id: String,
-    pub(crate) kind: TunnelType,
-    pub(crate) local_host: String,
-    pub(crate) local_port: u16,
-    pub(crate) remote_host: Option<String>,
-    pub(crate) remote_port: Option<u16>,
-}
-
-impl ActiveTunnelMeta {
-    pub(crate) fn from_tunnel(tunnel: &Tunnel) -> Self {
-        Self {
-            name: tunnel.name.clone(),
-            host_id: tunnel.host_id.clone(),
-            kind: tunnel.kind,
-            local_host: tunnel.local.host.clone(),
-            local_port: tunnel.local.port,
-            remote_host: tunnel.remote.as_ref().map(|item| item.host.clone()),
-            remote_port: tunnel.remote.as_ref().map(|item| item.port),
-        }
-    }
-
-    pub(crate) fn same_route(&self, tunnel: &Tunnel) -> bool {
-        self.host_id == tunnel.host_id
-            && self.kind == tunnel.kind
-            && self.local_host == tunnel.local.host
-            && self.local_port == tunnel.local.port
-            && self.remote_host.as_deref() == tunnel.remote.as_ref().map(|item| item.host.as_str())
-            && self.remote_port == tunnel.remote.as_ref().map(|item| item.port)
-    }
-}
-
 #[derive(Clone, Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SupervisorHealth {
@@ -343,7 +308,7 @@ pub(crate) fn statuses_by_name<F>(
             runtime.status(&tunnel.id).map(|mut status| {
                 if runtime.is_active(&tunnel.id)
                     && let Some(meta) = runtime.meta(&tunnel.id)
-                    && !meta.same_route(tunnel)
+                    && !meta.same_route_in_config(tunnel, config)
                 {
                     status.config_drift = Some(format!(
                         "运行中参数 ({}:{}) 与当前配置文件不一致，停止重启后按新配置生效",

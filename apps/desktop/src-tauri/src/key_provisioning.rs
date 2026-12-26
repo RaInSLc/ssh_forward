@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use ssh_forward_config::{Auth, AuthType, ConfigLock, Host, load, save};
 
 use crate::{
-    commands::ensure_host_has_no_active_tunnels,
+    commands_support::ensure_host_has_no_active_tunnels,
     key_provisioning_process::{
         command_output, command_output_with_input, prepare_connection, run_ssh,
     },

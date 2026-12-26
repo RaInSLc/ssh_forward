@@ -1,8 +1,107 @@
 use std::{sync::atomic::Ordering, time::Instant};
 
+use serde::Serialize;
+use ssh_forward_config::{Config, Host, Tunnel, TunnelType};
+
 use super::{
-    RuntimeEntry, RuntimePhase, RuntimeStore, TunnelStatus, retry_message, running_status, status,
+    RuntimeEntry, RuntimePhase, RuntimeStore, StopSignal, TunnelStatus, retry_message,
+    running_status, status,
 };
+
+pub(crate) type CancelInstanceResult<F> = (Option<u64>, Option<F>, Option<StopSignal>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HostHopSummary {
+    pub(crate) id: String,
+    pub(crate) hostname: String,
+    pub(crate) port: u16,
+    pub(crate) username: String,
+    pub(crate) jump_host_id: Option<String>,
+    pub(crate) proxy_command: Option<String>,
+}
+
+impl HostHopSummary {
+    fn from_host(host: &Host) -> Self {
+        Self {
+            id: host.id.clone(),
+            hostname: host.hostname.clone(),
+            port: host.port,
+            username: host.username.clone(),
+            jump_host_id: host.jump_host_id.clone(),
+            proxy_command: host.proxy_command.clone(),
+        }
+    }
+}
+
+/// 隧道启动时记录的完整非敏感逐跳路由摘要，用于配置漂移对比与外部删除后保持管理可见。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActiveTunnelMeta {
+    pub(crate) name: String,
+    pub(crate) host_id: String,
+    pub(crate) kind: TunnelType,
+    pub(crate) local_host: String,
+    pub(crate) local_port: u16,
+    pub(crate) remote_host: Option<String>,
+    pub(crate) remote_port: Option<u16>,
+    pub(crate) target_hop: Option<HostHopSummary>,
+    pub(crate) jump_hop: Option<HostHopSummary>,
+}
+
+impl ActiveTunnelMeta {
+    pub(crate) fn from_tunnel_in_config(tunnel: &Tunnel, config: &Config) -> Self {
+        let target = config.hosts.iter().find(|item| item.id == tunnel.host_id);
+        let jump = target
+            .and_then(|host| host.jump_host_id.as_deref())
+            .and_then(|jump_id| config.hosts.iter().find(|item| item.id == jump_id));
+        Self {
+            name: tunnel.name.clone(),
+            host_id: tunnel.host_id.clone(),
+            kind: tunnel.kind,
+            local_host: tunnel.local.host.clone(),
+            local_port: tunnel.local.port,
+            remote_host: tunnel.remote.as_ref().map(|item| item.host.clone()),
+            remote_port: tunnel.remote.as_ref().map(|item| item.port),
+            target_hop: target.map(HostHopSummary::from_host),
+            jump_hop: jump.map(HostHopSummary::from_host),
+        }
+    }
+
+    pub(crate) fn same_route_in_config(&self, tunnel: &Tunnel, config: &Config) -> bool {
+        let current = Self::from_tunnel_in_config(tunnel, config);
+        self.host_id == current.host_id
+            && self.kind == current.kind
+            && self.local_host == current.local_host
+            && self.local_port == current.local_port
+            && self.remote_host == current.remote_host
+            && self.remote_port == current.remote_port
+            && self.target_hop == current.target_hop
+            && self.jump_hop == current.jump_hop
+    }
+
+    pub(crate) fn target_summary(&self) -> String {
+        match self.kind {
+            TunnelType::Dynamic => "SOCKS5 动态代理".into(),
+            _ => match (&self.remote_host, self.remote_port) {
+                (Some(host), Some(port)) => format!("{host}:{port}"),
+                _ => "未配置".into(),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActiveInstance {
+    pub(crate) instance_id: u64,
+    pub(crate) tunnel_id: String,
+    pub(crate) name: String,
+    pub(crate) local_listen: String,
+    pub(crate) target_summary: String,
+    pub(crate) state: String,
+    pub(crate) removed_from_config: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) config_drift: Option<String>,
+}
 
 impl<F> RuntimeStore<F> {
     pub(crate) fn status(&self, id: &str) -> Option<TunnelStatus> {
@@ -51,17 +150,17 @@ impl<F> RuntimeStore<F> {
         })
     }
 
-    pub(crate) fn set_meta(&mut self, id: &str, meta: super::ActiveTunnelMeta) {
+    pub(crate) fn set_meta(&mut self, id: &str, meta: ActiveTunnelMeta) {
         if let Some(entry) = self.entries.get_mut(id) {
             entry.meta = Some(meta);
         }
     }
 
-    pub(crate) fn meta(&self, id: &str) -> Option<&super::ActiveTunnelMeta> {
+    pub(crate) fn meta(&self, id: &str) -> Option<&ActiveTunnelMeta> {
         self.entries.get(id).and_then(|entry| entry.meta.as_ref())
     }
 
-    pub(crate) fn active_entries(&self) -> Vec<(&str, &super::ActiveTunnelMeta)> {
+    pub(crate) fn active_entries(&self) -> Vec<(&str, &ActiveTunnelMeta)> {
         self.entries
             .iter()
             .filter_map(|(id, entry)| {
@@ -71,6 +170,65 @@ impl<F> RuntimeStore<F> {
                     .map(|meta| (id.as_str(), meta))
             })
             .collect()
+    }
+
+    pub(crate) fn active_instances(&self, config: &Config) -> Vec<ActiveInstance> {
+        self.entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                let instance_id = match &entry.phase {
+                    RuntimePhase::Starting { generation, .. }
+                    | RuntimePhase::Running { generation, .. }
+                    | RuntimePhase::Stopping { generation, .. } => *generation,
+                    _ => return None,
+                };
+                let meta = entry.meta.as_ref()?;
+                let current_tunnel = config.tunnels.iter().find(|item| item.id == *id);
+                let removed_from_config = current_tunnel.is_none();
+                let config_drift = if let Some(tunnel) = current_tunnel {
+                    (!meta.same_route_in_config(tunnel, config)).then(|| {
+                        format!(
+                            "运行中参数 ({}:{}) 与当前配置不一致，停止重启后按新配置生效",
+                            meta.local_host, meta.local_port
+                        )
+                    })
+                } else {
+                    Some(format!(
+                        "该实例 ({}:{}) 已从配置文件移除，但仍在后台运行",
+                        meta.local_host, meta.local_port
+                    ))
+                };
+                Some(ActiveInstance {
+                    instance_id,
+                    tunnel_id: id.clone(),
+                    name: meta.name.clone(),
+                    local_listen: format!("{}:{}", meta.local_host, meta.local_port),
+                    target_summary: meta.target_summary(),
+                    state: self.status(id)?.state,
+                    removed_from_config,
+                    config_drift,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn cancel_instance(
+        &mut self,
+        id: &str,
+        expected_instance_id: Option<u64>,
+    ) -> Result<CancelInstanceResult<F>, String> {
+        if let Some(expected) = expected_instance_id {
+            let current = self.entries.get(id).and_then(|entry| match &entry.phase {
+                RuntimePhase::Starting { generation, .. }
+                | RuntimePhase::Running { generation, .. }
+                | RuntimePhase::Stopping { generation, .. } => Some(*generation),
+                _ => None,
+            });
+            if current != Some(expected) {
+                return Err("该运行实例已结束或已被新实例替换".into());
+            }
+        }
+        Ok(self.cancel(id))
     }
 
     pub(crate) fn has_active(&self) -> bool {

@@ -67,7 +67,7 @@ fn run(state: AppState) {
     let mut config_failures = 0_u32;
     let mut initialized_auto_start_epoch = None;
     while !state.shutdown.load(Ordering::Acquire) {
-        let (config, generation) = match current_config(&state) {
+        let (config, generation, auto_start_epoch) = match current_config(&state) {
             Ok(current) => {
                 let recovered = config_failures >= CONFIG_FAILURE_THRESHOLD;
                 config_failures = 0;
@@ -87,8 +87,9 @@ fn run(state: AppState) {
                 continue;
             }
         };
-        let auto_start_epoch = state.auto_start_epoch.load(Ordering::Acquire);
-        if initialized_auto_start_epoch != Some(auto_start_epoch) {
+        if initialized_auto_start_epoch != Some(auto_start_epoch)
+            && state.auto_start_epoch.load(Ordering::Acquire) == auto_start_epoch
+        {
             if state.auto_start_cancelled_epoch.load(Ordering::Acquire) != auto_start_epoch {
                 initialize_auto_start_from(&state, &config, generation);
             }
@@ -244,7 +245,7 @@ fn probe_running(state: &AppState, config: Option<&Config>) {
 }
 
 fn start_due_retries(state: &AppState, generation: u64) {
-    let Ok((config, current_generation)) = current_config(state) else {
+    let Ok((config, current_generation, _)) = current_config(state) else {
         return;
     };
     if current_generation != generation {
@@ -369,7 +370,7 @@ fn spawn_start(
     let Ok(handle) = handle else {
         let reconnect = current_config(&state)
             .ok()
-            .and_then(|(config, current_generation)| {
+            .and_then(|(config, current_generation, _)| {
                 (current_generation == generation).then_some(config)
             })
             .and_then(|config| config.tunnels.into_iter().find(|tunnel| tunnel.id == id))
@@ -387,8 +388,9 @@ fn spawn_start(
     Some(handle)
 }
 
-fn current_config(state: &AppState) -> Result<(Config, u64), String> {
-    crate::snapshot::load_active_config(state).map(|(_, config, generation)| (config, generation))
+fn current_config(state: &AppState) -> Result<(Config, u64, u64), String> {
+    crate::snapshot::load_active_config_snapshot(state)
+        .map(|(_, config, generation, epoch)| (config, generation, epoch))
 }
 
 #[cfg(test)]

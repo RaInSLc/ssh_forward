@@ -9,11 +9,12 @@ use std::{
 
 const STABLE_CONNECTION_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
+pub(crate) use self::queries::{ActiveInstance, ActiveTunnelMeta};
 pub(crate) use crate::runtime_support::{
-    ActiveTunnelMeta, AppState, ForwardControl, StartTicket, StopSignal, SupervisorHealth,
-    TunnelStatus, cleanup_forwards, describe_exit, new_stop_signal, notify_stop_signal,
-    now_unix_ms, retry_message, running_status, status, statuses_by_name, stop_all_forwards,
-    wait_stop_signal, wait_until_ready,
+    AppState, ForwardControl, StartTicket, StopSignal, SupervisorHealth, TunnelStatus,
+    cleanup_forwards, describe_exit, new_stop_signal, notify_stop_signal, now_unix_ms,
+    retry_message, running_status, status, statuses_by_name, stop_all_forwards, wait_stop_signal,
+    wait_until_ready,
 };
 
 pub(crate) struct RuntimeStore<F> {

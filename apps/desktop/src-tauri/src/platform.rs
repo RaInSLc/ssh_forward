@@ -97,17 +97,25 @@ pub(crate) fn verify_local_port_ownership(
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let output = std::process::Command::new("netstat")
-            .args(["-ano", "-p", "TCP"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        if let Ok(output) = output
-            && output.status.success()
-        {
-            let text = String::from_utf8_lossy(&output.stdout);
-            return check_netstat_ownership(&text, targets, owner_pid);
+        let mut merged = String::new();
+        let mut succeeded = false;
+        for proto in ["TCP", "TCPv6"] {
+            if let Ok(output) = std::process::Command::new("netstat")
+                .args(["-ano", "-p", proto])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                && output.status.success()
+            {
+                succeeded = true;
+                merged.push_str(&String::from_utf8_lossy(&output.stdout));
+                merged.push('\n');
+            }
         }
-        Ok(())
+        if !succeeded {
+            return Err("无法验证本地端口监听归属".into());
+        }
+        let required: Vec<_> = targets.iter().copied().filter(port_in_use).collect();
+        check_netstat_ownership(&merged, &required, owner_pid)
     }
     #[cfg(not(windows))]
     {
@@ -116,41 +124,56 @@ pub(crate) fn verify_local_port_ownership(
     }
 }
 
+#[cfg(windows)]
+fn port_in_use(addr: &std::net::SocketAddr) -> bool {
+    matches!(std::net::TcpListener::bind(addr), Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
+}
+
+#[cfg(any(windows, test))]
+fn netstat_matches(target: std::net::SocketAddr, listen: std::net::SocketAddr) -> bool {
+    target.port() == listen.port()
+        && (target.ip() == listen.ip()
+            || listen.ip().is_unspecified()
+            || target.ip().is_unspecified())
+}
+
 #[cfg(any(windows, test))]
 fn check_netstat_ownership(
     output: &str,
     targets: &[std::net::SocketAddr],
     owner_pid: u32,
 ) -> Result<(), String> {
+    let mut listeners = Vec::new();
     for line in output.lines() {
         let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 5 || !cols[0].eq_ignore_ascii_case("TCP") {
+        if cols.len() < 5
+            || !cols[0].eq_ignore_ascii_case("TCP")
+            || !cols[3].eq_ignore_ascii_case("LISTENING")
+        {
             continue;
         }
-        if !cols[3].eq_ignore_ascii_case("LISTENING") {
-            continue;
+        if let (Ok(addr), Ok(pid)) = (cols[1].parse(), cols[4].parse::<u32>()) {
+            listeners.push((addr, pid));
         }
-        let Ok(listen_addr) = cols[1].parse::<std::net::SocketAddr>() else {
-            continue;
-        };
-        let Ok(pid) = cols[4].parse::<u32>() else {
-            continue;
-        };
-        if pid == 0 || pid == owner_pid {
-            continue;
-        }
-        if targets.iter().any(|target| {
-            target.port() == listen_addr.port()
-                && (target.ip() == listen_addr.ip()
-                    || (target.ip().is_ipv4() && listen_addr.ip().is_unspecified())
-                    || (target.ip().is_ipv6() && listen_addr.ip().is_unspecified())
-                    || (listen_addr.ip().is_ipv4() && target.ip().is_unspecified())
-                    || (listen_addr.ip().is_ipv6() && target.ip().is_unspecified()))
-        }) {
+    }
+    if let Some((listen, pid)) = listeners.iter().find(|(listen, pid)| {
+        *pid != 0
+            && *pid != owner_pid
+            && targets
+                .iter()
+                .any(|target| netstat_matches(*target, *listen))
+    }) {
+        return Err(format!(
+            "本地端口 {listen} 已被其他进程 (PID {pid}) 占用或启用了地址复用"
+        ));
+    }
+    for target in targets {
+        let owned = listeners
+            .iter()
+            .any(|(listen, pid)| *pid == owner_pid && netstat_matches(*target, *listen));
+        if !owned {
             return Err(format!(
-                "本地端口 {}:{} 已被其他进程 (PID {pid}) 占用或启用了地址复用",
-                listen_addr.ip(),
-                listen_addr.port()
+                "未在系统监听表中确认当前 SSH 进程端口归属：{target}"
             ));
         }
     }
@@ -360,117 +383,5 @@ pub(crate) fn protect_password(_password: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{check_netstat_ownership, ensure_openable_url, local_browser_url};
-    use ssh_forward_config::{Endpoint, Tunnel, TunnelType};
-
-    fn tunnel(host: &str) -> Tunnel {
-        Tunnel {
-            id: "id".into(),
-            name: "web".into(),
-            host_id: "host".into(),
-            kind: TunnelType::Local,
-            local: Endpoint {
-                host: host.into(),
-                port: 8080,
-            },
-            remote: Some(Endpoint::localhost(80)),
-            gateway_ports: false,
-            custom_options: vec![],
-            auto_start: false,
-            auto_reconnect: true,
-            auto_open_browser: false,
-            browser_path: None,
-            enabled: true,
-        }
-    }
-
-    #[test]
-    fn browser_urls_are_restricted() {
-        assert!(ensure_openable_url("https://127.0.0.1").is_ok());
-        assert!(ensure_openable_url("HTTP://127.0.0.1").is_ok());
-        assert!(ensure_openable_url("file:///tmp/a").is_err());
-        assert!(ensure_openable_url("javascript://127.0.0.1").is_err());
-        assert!(ensure_openable_url("127.0.0.1:8080").is_err());
-        assert!(local_browser_url(&tunnel("127.0.0.1")).is_ok());
-        assert!(local_browser_url(&tunnel("0.0.0.0")).is_err());
-    }
-
-    #[test]
-    fn browser_url_formats_ipv6_loopback() {
-        assert_eq!(
-            local_browser_url(&tunnel("::1")).unwrap(),
-            "http://[::1]:8080"
-        );
-        assert_eq!(
-            local_browser_url(&tunnel("localhost")).unwrap(),
-            "http://localhost:8080"
-        );
-        assert_eq!(
-            local_browser_url(&tunnel("[::1]")).unwrap(),
-            "http://[::1]:8080"
-        );
-    }
-
-    #[test]
-    fn browser_url_appends_access_path() {
-        let mut value = tunnel("127.0.0.1");
-        value.browser_path = Some("0bf9b742cb".into());
-        assert_eq!(
-            local_browser_url(&value).unwrap(),
-            "http://127.0.0.1:8080/0bf9b742cb"
-        );
-
-        value.browser_path = Some("http://127.0.0.1:37938/0bf9b742cb".into());
-        assert_eq!(
-            local_browser_url(&value).unwrap(),
-            "http://127.0.0.1:8080/0bf9b742cb"
-        );
-
-        value.browser_path = Some("https://example.test:8443/panel".into());
-        assert_eq!(
-            local_browser_url(&value).unwrap(),
-            "https://127.0.0.1:8080/panel"
-        );
-    }
-
-    #[test]
-    fn browser_url_rejects_unsupported_access_scheme_and_non_local_tunnels() {
-        let mut value = tunnel("127.0.0.1");
-        value.browser_path = Some("javascript://alert".into());
-        assert!(local_browser_url(&value).is_err());
-
-        value.browser_path = None;
-        value.kind = TunnelType::Dynamic;
-        assert!(local_browser_url(&value).is_err());
-
-        value.kind = TunnelType::Remote;
-        assert!(local_browser_url(&value).is_err());
-    }
-
-    #[test]
-    fn netstat_ownership_detects_foreign_pid_on_same_or_wildcard_address() {
-        let sample = "\
-  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       4321
-  TCP    [::1]:8080             [::]:0                 LISTENING       1234
-";
-        let targets: Vec<std::net::SocketAddr> = vec![
-            "127.0.0.1:8080".parse().unwrap(),
-            "[::1]:8080".parse().unwrap(),
-        ];
-        let err = check_netstat_ownership(sample, &targets, 1234).unwrap_err();
-        assert!(err.contains("4321"));
-        assert!(check_netstat_ownership(sample, &targets, 4321).is_err());
-
-        let clean = "  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       1234\n";
-        assert!(check_netstat_ownership(clean, &["127.0.0.1:8080".parse().unwrap()], 1234).is_ok());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn dpapi_produces_a_user_scoped_ciphertext() {
-        let encrypted = super::protect_password("test-password-123").unwrap();
-        assert_ne!(encrypted, "test-password-123");
-        assert!(!encrypted.is_empty());
-    }
-}
+#[path = "platform_tests.rs"]
+mod tests;

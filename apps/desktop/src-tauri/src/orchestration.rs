@@ -76,7 +76,7 @@ pub(crate) fn start_by_id(
             None
         } else if source == StartSource::Reconnect
             && let Some(prev_meta) = runtime.meta(tunnel_id)
-            && !prev_meta.same_route(&tunnel)
+            && !prev_meta.same_route_in_config(&tunnel, &config)
         {
             route_changed_on_reconnect = true;
             None
@@ -89,7 +89,7 @@ pub(crate) fn start_by_id(
             if ticket.is_some() {
                 runtime.set_meta(
                     tunnel_id,
-                    crate::runtime::ActiveTunnelMeta::from_tunnel(&tunnel),
+                    crate::runtime::ActiveTunnelMeta::from_tunnel_in_config(&tunnel, &config),
                 );
             }
             ticket

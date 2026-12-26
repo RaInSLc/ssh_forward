@@ -53,10 +53,13 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
             <option value="0.0.0.0">0.0.0.0 (所有 IPv4 网卡)</option>
             <option value="::">:: (所有 IPv6 网卡)</option>
             <option value="localhost">localhost (本机回环)</option>
-          </datalist></>}<div className="field-with-button"><Field
-         label={dynamic ? "本地 SOCKS5 监听端口" : remote ? "本地目标端口" : "本地监听端口"}
-         type="number" min={1} max={65535} step={1} value={form.localPort}
-         set={(localPort) => patch({ localPort: Number(localPort) })} />
+          </datalist></>}<div className="field-with-button">{remote ? <label>本地目标端口<input
+            type="number" min={1} max={65535} step={1} required value={form.reverseLocalPort}
+            placeholder="请输入本机目标端口，如 8080"
+            onChange={(event) => patch({ reverseLocalPort: event.target.value })} /></label> : <Field
+            label={dynamic ? "本地 SOCKS5 监听端口" : "本地监听端口"}
+            type="number" min={1} max={65535} step={1} value={form.localPort}
+            set={(localPort) => patch({ localPort: Number(localPort) })} />}
         {!remote && <button type="button" className="inline-random-btn" title="随机分配一个空闲端口（仅填写，不保存）"
           onClick={() => void randomPort()}>随机</button>}</div></div>
       {conflict && !remote && <small className="field-hint field-hint-warn">
@@ -112,6 +115,7 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
         </div>}
       </div>}
       {error && <p className="form-error" role="alert">{error}</p>}
+      {remote && <p className="field-hint">流量方向：远端 B({form.remoteHost}:{form.remotePort}) -&gt; 本机({form.localHost}:{form.reverseLocalPort})</p>}
       <div className="form-actions tunnel-form-footer">{editing && <button type="button" className="danger"
         onClick={() => void remove(editing)}>删除 Tunnel</button>}
         <div className="tunnel-form-decisions">

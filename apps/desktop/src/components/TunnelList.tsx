@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from "react";
-import type { Action, Host, Status, Tunnel, TunnelGroup, ViewMode } from "../types";
+import type { Action, ActiveInstance, Host, Status, Tunnel, TunnelGroup, ViewMode } from "../types";
 import { presentTunnel, type TunnelPresentation } from "../tunnelPresentation";
 import { formatUptime } from "../tunnelUsage";
 
@@ -7,6 +7,7 @@ type Props = {
   hosts: Host[];
   tunnels: Tunnel[];
   statuses: Record<string, Status>;
+  activeInstances?: ActiveInstance[];
   groups: TunnelGroup[];
   groupByHost: boolean;
   collapsedGroups: string[];
@@ -26,7 +27,7 @@ type Props = {
   action: Action;
   edit: (tunnel: Tunnel) => void;
   duplicate: (tunnel: Tunnel) => void;
-  remove: (name: string) => Promise<void>;
+  remove: (name: string, id?: string) => Promise<void>;
   diagnostics: (name: string) => Promise<void>;
   checkHealth: (tunnel: Tunnel) => Promise<void>;
   editHost: (host: Host) => void;
@@ -123,9 +124,12 @@ function ToggleButton({ model, props, compact = false }: {
 }) {
   const stopping = model.canStop;
   const action = props.action;
+  const instance = props.activeInstances?.find((item) => item.tunnelId === model.tunnel.id && !item.removedFromConfig);
   return <button className={`${compact ? "btn-sm " : ""}${stopping ? "btn-stop" : "btn-start"}`}
     disabled={model.stopping || (!stopping && !model.canStart)}
-    onClick={() => void action(stopping ? "stop_tunnel" : "start_tunnel", { id: model.tunnel.id, name: model.tunnel.name })}>
+    onClick={() => void action(stopping ? "stop_tunnel" : "start_tunnel",
+      stopping ? { id: model.tunnel.id, instanceId: instance?.instanceId, name: model.tunnel.name }
+        : { id: model.tunnel.id, name: model.tunnel.name })}>
     {model.starting ? "取消启动" : model.stopping ? "停止中" : model.reconnecting ? "取消重连" : stopping ? "停止" : model.paused ? "手动重试" : "启动"}
   </button>;
 }
@@ -178,7 +182,7 @@ function TableRow({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
       <button className="btn-sm" onClick={() => props.edit(tunnel)}>编辑</button>
       <button className="btn-sm" aria-label="创建副本" title="以该条目为模板创建新条目"
         onClick={() => props.duplicate(tunnel)}>副本</button>
-      <button className="btn-sm danger-link" onClick={() => void props.remove(tunnel.name)}>删除</button>
+      <button className="btn-sm danger-link" onClick={() => void props.remove(tunnel.name, tunnel.id)}>删除</button>
     </div></td></tr>;
 }
 
@@ -215,7 +219,7 @@ function TunnelCard({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
       <button title="检查转发连通性" onClick={() => void props.checkHealth(tunnel)}>检查</button>
       <button onClick={() => props.edit(tunnel)}>编辑</button>
       <button title="以该条目为模板创建新条目" onClick={() => props.duplicate(tunnel)}>创建副本</button>
-      <button className="danger-link actions-danger-end" onClick={() => void props.remove(tunnel.name)}>删除</button>
+      <button className="danger-link actions-danger-end" onClick={() => void props.remove(tunnel.name, tunnel.id)}>删除</button>
     </div></article>;
 }
 
@@ -232,7 +236,16 @@ function TunnelCards({ props }: { props: Props }) {
 
 export function TunnelList(props: Props) {
   const visibleCount = props.groups.reduce((sum, group) => sum + group.tunnels.length, 0);
+  const orphans = (props.activeInstances ?? []).filter((item) => item.removedFromConfig);
   return <div className={`tunnels-container view-${props.viewMode}`} inert={props.batchBusy}>
+    {orphans.length > 0 && <div className="error-box" role="region" aria-label="已移除但仍在运行的实例">
+      <p className="error-text"><strong>以下实例已从配置文件移除，但仍在后台运行：</strong></p>
+      {orphans.map((item) => <div key={item.instanceId} className="actions" style={{ justifyContent: "space-between", alignItems: "center", marginTop: 6 }}>
+        <span><strong>{item.name}</strong> ({item.localListen} → {item.targetSummary}) · 状态: {item.state}</span>
+        <button type="button" className="btn-sm btn-stop"
+          onClick={() => void props.action("stop_tunnel", { id: item.tunnelId, instanceId: item.instanceId, name: item.name })}>停止实例</button>
+      </div>)}
+    </div>}
     <TunnelTable props={props} /><TunnelCards props={props} />
     {!props.tunnels.length && <div className="zero"><h2>还没有创建 Tunnel</h2>
       <p>点击上方“+ 新建 Tunnel”，建立首条本地端口转发。</p></div>}

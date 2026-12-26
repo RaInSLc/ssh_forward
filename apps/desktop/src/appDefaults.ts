@@ -6,6 +6,7 @@ export const tunnelFormFrom = (tunnel: Tunnel, hostName: string, nameOverride?: 
   kind: tunnel.type ?? "local",
   localHost: tunnel.local.host,
   localPort: tunnel.local.port,
+  reverseLocalPort: tunnel.type === "remote" ? String(tunnel.local.port) : "",
   remoteHost: tunnel.remote?.host ?? "127.0.0.1",
   remotePort: tunnel.remote?.port ?? 8888,
   gatewayPorts: tunnel.gateway_ports ?? false,
@@ -60,7 +61,7 @@ export const buildTunnelInput = (tunnelForm: TunnelForm) => {
     hostName: tunnelForm.hostName,
     kind,
     localHost: tunnelForm.localHost,
-    localPort: Number(tunnelForm.localPort),
+    localPort: kind === "remote" ? Number(tunnelForm.reverseLocalPort) : Number(tunnelForm.localPort),
     remoteHost: dynamic ? null : tunnelForm.remoteHost,
     remotePort: dynamic ? null : Number(tunnelForm.remotePort),
     gatewayPorts: tunnelForm.gatewayPorts,
@@ -84,7 +85,7 @@ export const newHost = (): HostForm => ({
 
 export const newTunnel = (): TunnelForm => ({
   name: "", hostName: "", kind: "local", localHost: "127.0.0.1",
-  localPort: 18888, remoteHost: "127.0.0.1", remotePort: 8888,
+  localPort: 18888, reverseLocalPort: "", remoteHost: "127.0.0.1", remotePort: 8888,
   gatewayPorts: false, autoStart: false, autoReconnect: true,
   autoOpenBrowser: false, browserPath: "", enabled: true, customOptionsText: "",
 });

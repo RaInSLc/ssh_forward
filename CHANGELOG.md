@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.44] - 2026-12-26
+
+### Fixed
+- **P1-1 补齐 Windows IPv6 端口归属与复用校验**：`verify_local_port_ownership` 同步执行 `netstat -ano -p TCP` 与 `netstat -ano -p TCPv6`，并正向核对每个目标地址均存在当前 SSH 进程的监听记录且无其他进程冲突，彻底拦截 IPv6 `::1` 地址复用竞争。
+- **P1-2 & P1-3A 锁内重读校验与表单打开即锁定修订**：在 `ssh-forward-core` 抽取 `*_in_config` 纯配置操作函数，桌面端全部配置写命令统一通过 `with_locked_config` 在同一把 `ConfigLock` 内完成路径、文件存在性、修订号与稳定 `id` 校验后才保存；前端打开表单时固定 `id` / `path` / `generation` 基准，不再提交时取最新修订误改新记录。
+- **P1-3B & P1-3C 运行实例独立投影与完整逐跳路由摘要**：`Snapshot` 新增 `activeInstances`，前端展示已从配置文件移除但仍在运行的独立实例并支持按 `instanceId` 精确停止；`ActiveTunnelMeta` 记录完整逐跳路由（含目标机与跳板机地址、端口、用户名、代理方式），任意跳变更均触发漂移提示并在自动重连时暂停迁移。
+- **P1-4 & 2.7 切换配置脱离弹窗与自启竞态消除**：切换配置请求独立于弹窗生命周期，切换期间按 `Esc` 关闭设置弹窗完成后仍收敛至新配置；`supervisor` 读取配置与 `auto_start_epoch` 同一原子校验，消除快切配置时遗漏自启的竞态。
+- **P1-5 反向目标端口与本地监听草稿彻底分离**：`TunnelForm` 将 `localPort` 与 `reverseLocalPort` 独立存储，切入 Remote 模式不会带入 Local 建议端口或手填监听端口，并在提交前明确展示远端 B 到本机目标的流量方向。
+
 ## [0.1.43] - 2026-12-26
 
 ### Fixed

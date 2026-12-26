@@ -6,7 +6,7 @@ use ssh_forward_core::known_hosts_path;
 
 use crate::{
     platform::platform_name,
-    runtime::{AppState, SupervisorHealth, TunnelStatus, statuses_by_name},
+    runtime::{ActiveInstance, AppState, SupervisorHealth, TunnelStatus, statuses_by_name},
     supervisor,
 };
 
@@ -20,6 +20,7 @@ pub(crate) struct Snapshot {
     known_hosts_path: String,
     pub(crate) config: Config,
     statuses: HashMap<String, TunnelStatus>,
+    active_instances: Vec<ActiveInstance>,
     supervisor: SupervisorHealth,
     scheduler: supervisor::SchedulerStatus,
     stop_epoch: u64,
@@ -28,17 +29,36 @@ pub(crate) struct Snapshot {
 
 /// 读取当前激活路径的配置，防止既有配置文件消失时静默退化为空配置；
 /// 若外部工具（如 CLI 或文本编辑器）修改了文件内容，自动递增 `config_generation` 使旧界面请求失效。
-pub(crate) fn load_active_config(state: &AppState) -> Result<(PathBuf, Config, u64), String> {
-    let path_guard = state.config_path.lock().map_err(|_| "配置路径锁不可用")?;
-    let path = path_guard.clone();
-    drop(path_guard);
+pub(crate) fn load_active_config_snapshot(
+    state: &AppState,
+) -> Result<(PathBuf, Config, u64, u64), String> {
+    let (path, epoch_before) = {
+        let path_guard = state.config_path.lock().map_err(|_| "配置路径锁不可用")?;
+        (
+            path_guard.clone(),
+            state.auto_start_epoch.load(Ordering::Acquire),
+        )
+    };
+    let (config, generation) = read_and_track_config(state, &path)?;
+    let current_path_matches = state.config_path.lock().is_ok_and(|guard| *guard == path);
+    if !current_path_matches || state.auto_start_epoch.load(Ordering::Acquire) != epoch_before {
+        return Err("配置在读取期间已切换，放弃过期快照".into());
+    }
+    Ok((path, config, generation, epoch_before))
+}
+
+/// 在外部已经持有 `ConfigLock` 时重读文件并同步外部变更与存在性检查，防止持锁期间文件被移走重建。
+pub(crate) fn read_and_track_config(
+    state: &AppState,
+    path: &std::path::Path,
+) -> Result<(Config, u64), String> {
     if !path.exists() && state.config_seen_on_disk.load(Ordering::Acquire) {
         return Err(format!(
             "配置文件已丢失或被移走：{}（请恢复原文件或切换配置路径）",
             path.display()
         ));
     }
-    let config = load(&path).map_err(|error| error.to_string())?;
+    let config = load(path).map_err(|error| error.to_string())?;
     if path.exists() {
         state.config_seen_on_disk.store(true, Ordering::Release);
     }
@@ -56,7 +76,12 @@ pub(crate) fn load_active_config(state: &AppState) -> Result<(PathBuf, Config, u
     } else {
         state.config_generation.load(Ordering::Acquire)
     };
-    Ok((path, config, generation))
+    Ok((config, generation))
+}
+
+pub(crate) fn load_active_config(state: &AppState) -> Result<(PathBuf, Config, u64), String> {
+    load_active_config_snapshot(state)
+        .map(|(path, config, generation, _)| (path, config, generation))
 }
 
 /// 按名称从磁盘或最近缓存解析隧道 ID（允许在配置文件暂时损坏/消失时仍能停止单项）。
@@ -92,11 +117,16 @@ fn redact_snapshot_config(mut config: Config) -> Config {
 
 pub(crate) fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
     let (path, config, config_generation) = load_active_config(state)?;
-    let statuses = state
+    let (statuses, active_instances) = state
         .runtime
         .lock()
         .map_err(|_| "Tunnel 运行时锁不可用")
-        .map(|runtime| statuses_by_name(&runtime, &config))?;
+        .map(|runtime| {
+            (
+                statuses_by_name(&runtime, &config),
+                runtime.active_instances(&config),
+            )
+        })?;
     let supervisor = state
         .supervisor_health
         .lock()
@@ -112,6 +142,7 @@ pub(crate) fn load_snapshot(state: &AppState) -> Result<Snapshot, String> {
         known_hosts_path: known_hosts_path(&path).display().to_string(),
         config: redact_snapshot_config(config),
         statuses,
+        active_instances,
         supervisor,
         scheduler,
         stop_epoch,

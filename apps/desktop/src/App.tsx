@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { check, type Update } from "@tauri-apps/plugin-updater";
 import { buildHostInput, buildTunnelInput, newHost, newSettings, newTunnel,
   settingsFromSnapshot, storedAdvancedMode, storedGroupByHost, storedTheme, storedViewMode,
   tunnelFormFrom } from "./appDefaults";
@@ -13,6 +12,7 @@ import { filterTunnels, loadPinnedIds, loadTunnelUsage, recordTunnelUsage, saveS
   type StatusFilter, type TunnelUsageMap } from "./tunnelUsage";
 import { listenAddressesConflict } from "./listenAddresses";
 import { useBatchActions } from "./hooks/useBatchActions";
+import { useUpdater } from "./hooks/useUpdater";
 import { Sidebar, WorkspaceHeader } from "./components/AppChrome";
 import { BatchToolbar } from "./components/BatchToolbar";
 import { FilterBar } from "./components/FilterBar";
@@ -62,11 +62,6 @@ export default function App() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<{ tunnel: string; text: string } | null>(null);
   const [loadingDiagnostics, setLoadingDiagnostics] = useState(false);
-  const [updateAvailable, setUpdateAvailable] = useState<Update | null>(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
-  const [updateDownloaded, setUpdateDownloaded] = useState(false);
-  const [updateMessage, setUpdateMessage] = useState("");
   const [alerts, setAlerts] = useState<AlertPayload[]>([]);
   const shownAlerts = useRef<Map<string, Set<string>>>(new Map());
   const settingsDirty = useRef(false);
@@ -81,12 +76,21 @@ export default function App() {
   const tunnelFormKindRef = useRef<TunnelType>("local");
   const tunnelInstanceRef = useRef(0);
   const hostInstanceRef = useRef(0);
+  const settingsInstanceRef = useRef(0);
+  const hostBaseRef = useRef<{ id?: string; path?: string; generation?: number }>({});
+  const tunnelBaseRef = useRef<{ id?: string; path?: string; generation?: number }>({});
+  const settingsBaseRef = useRef<{ path?: string; generation?: number }>({});
   const switchingConfigRef = useRef(false);
+  const switchRequestIdRef = useRef(0);
   const activeConfigPathRef = useRef("");
   const configRequestId = useRef(0);
   const actionLock = useRef(false);
 
   const appVersion = snapshot?.version ?? "—";
+  const {
+    updateAvailable, checkingUpdate, updateProgress, updateDownloaded,
+    updateMessage, checkForUpdates, installUpdate, restartApp,
+  } = useUpdater(appVersion);
   const supportsPasswordAuth = snapshot?.supportsPasswordAuth ?? true;
   const platform = snapshot?.platform ?? "";
   const hosts = snapshot?.config.hosts ?? [];
@@ -155,17 +159,8 @@ export default function App() {
     }, 1500);
     const visible = () => { if (document.visibilityState === "visible") void loadData(); };
     document.addEventListener("visibilitychange", visible);
-    const silentUpdate = window.setTimeout(() => {
-      void Promise.resolve(check()).then((update) => {
-        if (update?.available) {
-          setUpdateAvailable(update);
-          setUpdateMessage(`发现新版本 v${update.version}`);
-        }
-      }).catch(() => { /* 静默检查失败不打扰用户 */ });
-    }, 5000);
     return () => {
       window.clearInterval(timer);
-      window.clearTimeout(silentUpdate);
       document.removeEventListener("visibilitychange", visible);
     };
   }, []);
@@ -203,8 +198,8 @@ export default function App() {
   };
 
   const closePanel = () => { portRequestId.current += 1; configRequestId.current += 1;
-    hostInstanceRef.current += 1; tunnelInstanceRef.current += 1;
-    setConfigBusy(false); settingsDirty.current = false; setFormError(""); setPanel(null); };
+    hostInstanceRef.current += 1; tunnelInstanceRef.current += 1; settingsInstanceRef.current += 1;
+    setFormError(""); setPanel(null); };
   const defaultAuthType = (): AuthType => supportsPasswordAuth ? "password" : "ssh_agent";
   const updateSettings = (patch: Partial<SettingsForm>) => {
     settingsDirty.current = true;
@@ -213,6 +208,7 @@ export default function App() {
 
   const openHost = (host?: Host) => {
     hostInstanceRef.current += 1;
+    hostBaseRef.current = { id: host?.id, path: snapshot?.path, generation: snapshot?.configGeneration };
     setFormError(""); setHostEditing(host?.name ?? null);
     setShowAdvancedHost(Boolean(host?.jump_host_id || host?.proxy_command || host?.certificate_file || host?.compression || host?.custom_options?.length));
     setHostForm(host ? {
@@ -229,6 +225,7 @@ export default function App() {
   const openTunnel = async (tunnel?: Tunnel) => {
     const requestId = ++portRequestId.current;
     const instanceId = ++tunnelInstanceRef.current;
+    tunnelBaseRef.current = { id: tunnel?.id, path: snapshot?.path, generation: snapshot?.configGeneration };
     portEditedRef.current = Boolean(tunnel);
     setFormError(""); setTunnelEditing(tunnel?.name ?? null);
     setShowAdvancedTunnel(Boolean(tunnel?.gateway_ports || tunnel?.custom_options?.length));
@@ -257,6 +254,7 @@ export default function App() {
 
   const duplicateTunnel = (tunnel: Tunnel) => {
     portRequestId.current += 1; portEditedRef.current = true; tunnelInstanceRef.current += 1;
+    tunnelBaseRef.current = { path: snapshot?.path, generation: snapshot?.configGeneration };
     tunnelFormKindRef.current = tunnel.type;
     const taken = new Set(tunnels.map((item) => item.name));
     let name = `${tunnel.name}-副本`;
@@ -273,10 +271,12 @@ export default function App() {
     if (!validInteger(Number(hostForm.port), 1)) {
       setFormError("无法保存服务器：SSH 端口必须是 1 到 65535 的整数。"); return;
     }
-    const original = hostEditing ? hosts.find((item) => item.name === hostEditing) : undefined;
+    const base = hostBaseRef.current;
+    const original = hostEditing ? hosts.find((item) => item.id === base.id || item.name === hostEditing) : undefined;
     const input = buildHostInput(hostForm, advancedMode, original);
     const error = await action(hostEditing ? "edit_host" : "create_host",
-      hostEditing ? { originalName: hostEditing, input, expectedGeneration: snapshot?.configGeneration } : { input });
+      hostEditing ? { originalName: hostEditing, id: base.id, input, expectedPath: base.path, expectedGeneration: base.generation }
+        : { input, expectedPath: base.path, expectedGeneration: base.generation });
     if (instanceId !== hostInstanceRef.current) return;
     if (error) setFormError(`无法保存服务器：${error}`);
     else { setPanel(null); setHostEditing(null); setHostForm({ ...newHost(), authType: defaultAuthType() }); }
@@ -285,10 +285,11 @@ export default function App() {
   const saveTunnel = async (event: FormEvent) => {
     event.preventDefault(); setFormError("");
     const instanceId = tunnelInstanceRef.current;
+    const base = tunnelBaseRef.current;
     const kind = tunnelForm.kind;
     const dynamic = kind === "dynamic";
-    if (!validInteger(Number(tunnelForm.localPort), 1)
-      || (!dynamic && !validInteger(Number(tunnelForm.remotePort), 1))) {
+    const localPortValue = kind === "remote" ? Number(tunnelForm.reverseLocalPort) : Number(tunnelForm.localPort);
+    if (!validInteger(localPortValue, 1) || (!dynamic && !validInteger(Number(tunnelForm.remotePort), 1))) {
       setFormError("无法保存 Tunnel：端口必须是 1 到 65535 的整数。"); return;
     }
     if (conflict) {
@@ -296,7 +297,8 @@ export default function App() {
     }
     const input = buildTunnelInput(tunnelForm);
     const error = await action(tunnelEditing ? "edit_tunnel" : "create_tunnel",
-      tunnelEditing ? { originalName: tunnelEditing, input, expectedGeneration: snapshot?.configGeneration } : { input });
+      tunnelEditing ? { originalName: tunnelEditing, id: base.id, input, expectedPath: base.path, expectedGeneration: base.generation }
+        : { input, expectedPath: base.path, expectedGeneration: base.generation });
     if (instanceId !== tunnelInstanceRef.current) return;
     if (error) setFormError(`无法保存 Tunnel：${error}`);
     else { setPanel(null); setTunnelEditing(null); setTunnelForm(newTunnel()); }
@@ -304,22 +306,32 @@ export default function App() {
 
   const removeHost = async (name: string) => {
     const instanceId = hostInstanceRef.current;
-    const host = hosts.find((item) => item.name === name);
+    const base = hostBaseRef.current;
+    const host = hosts.find((item) => item.id === base.id || item.name === name);
     const count = tunnels.filter((item) => item.host_id === host?.id).length;
     if (count) { setFormError(`无法删除服务器：仍有 ${count} 个 Tunnel 关联到此服务器，请先删除对应的 Tunnel。`); return; }
     if (!window.confirm(`确定要删除服务器“${name}”吗？`)) return;
-    const error = await action("delete_host", { name, expectedGeneration: snapshot?.configGeneration });
+    const error = await action("delete_host", { name, id: base.id, expectedPath: base.path, expectedGeneration: base.generation });
     if (instanceId !== hostInstanceRef.current) return;
     if (error) setFormError(`无法删除服务器：${error}`); else { setPanel(null); setHostEditing(null); setHostForm(newHost()); }
   };
-  const removeTunnel = async (name: string) => {
+  const removeTunnel = async (name: string, id?: string) => {
+    const instanceId = tunnelInstanceRef.current;
+    const base = tunnelBaseRef.current;
     if (!window.confirm(`确定要删除 Tunnel“${name}”吗？`)) return;
-    const error = await action("delete_tunnel", { name, expectedGeneration: snapshot?.configGeneration });
+    const error = await action("delete_tunnel", {
+      name, id: id ?? base.id,
+      expectedPath: id ? snapshot?.path : base.path,
+      expectedGeneration: id ? snapshot?.configGeneration : base.generation,
+    });
+    if (id || instanceId !== tunnelInstanceRef.current) return;
     if (error) setFormError(`无法删除 Tunnel：${error}`); else { setPanel(null); setTunnelEditing(null); setTunnelForm(newTunnel()); }
   };
 
   const saveSettings = async (event: FormEvent) => {
     event.preventDefault(); setFormError("");
+    const instanceId = settingsInstanceRef.current;
+    const base = settingsBaseRef.current;
     if (!validInteger(Number(settingsForm.connectTimeoutSeconds), 1)
       || !validInteger(Number(settingsForm.serverAliveIntervalSeconds), 0)
       || !validInteger(Number(settingsForm.serverAliveCountMax), 0)) {
@@ -331,7 +343,8 @@ export default function App() {
       serverAliveIntervalSeconds: Number(settingsForm.serverAliveIntervalSeconds),
       serverAliveCountMax: Number(settingsForm.serverAliveCountMax), tcpKeepAlive: settingsForm.tcpKeepAlive,
       compression: settingsForm.compression };
-    const error = await action("save_settings", { input });
+    const error = await action("save_settings", { input, expectedPath: base.path, expectedGeneration: base.generation });
+    if (instanceId !== settingsInstanceRef.current) return;
     if (error) setFormError(`保存设置失败：${error}`);
     else { settingsDirty.current = false; setPanel(null); }
   };
@@ -344,21 +357,22 @@ export default function App() {
     finally { if (requestId === configRequestId.current) setConfigBusy(false); }
   };
   const switchConfigPath = async () => {
-    const requestId = ++configRequestId.current; ++snapshotRequestId.current;
+    const switchId = ++switchRequestIdRef.current; ++snapshotRequestId.current;
     switchingConfigRef.current = true; setConfigBusy(true);
     try {
       const next = await invoke<Snapshot>("set_config_path", { path: configPath });
-      if (requestId !== configRequestId.current) return;
+      if (switchId !== switchRequestIdRef.current) return;
       ++snapshotRequestId.current; snapshotQueued.current = false;
       activeConfigPathRef.current = next.path;
+      settingsBaseRef.current = { path: next.path, generation: next.configGeneration };
       setSnapshot(next); setConfigPath(next.path);
       setUsage(usageRef.current);
       shownAlerts.current.clear(); setAlerts([]);
       setSettingsForm(settingsFromSnapshot(next.config.settings)); settingsDirty.current = false;
       batch.reset(); setFormError(""); setConfigMessage("配置已切换并设为下次启动默认路径");
       setNotice("配置已同步");
-    } catch (error) { if (requestId === configRequestId.current) setConfigMessage(`切换配置失败：${String(error)}`); }
-    finally { switchingConfigRef.current = false; if (requestId === configRequestId.current) setConfigBusy(false); }
+    } catch (error) { if (switchId === switchRequestIdRef.current) setConfigMessage(`切换配置失败：${String(error)}`); }
+    finally { if (switchId === switchRequestIdRef.current) { switchingConfigRef.current = false; setConfigBusy(false); } }
   };
 
   const openDiagnosticsModal = async (tunnelName: string, loader: () => Promise<string>) => {
@@ -389,27 +403,6 @@ export default function App() {
     catch (error) { snapshotNoticeActive.current = false; setNotice(`复制失败：${String(error)}`); }
   };
 
-  const checkForUpdates = async () => {
-    try { setCheckingUpdate(true); setUpdateMessage("正在检查更新..."); const update = await check();
-      if (update?.available) { setUpdateAvailable(update); setUpdateMessage(`发现新版本 v${update.version}`); }
-      else { setUpdateAvailable(null); setUpdateMessage(`当前已是最新版本 (v${appVersion})`); }
-    } catch (error) { setUpdateMessage(`检查更新提示: ${String(error)}`); }
-    finally { setCheckingUpdate(false); }
-  };
-  const installUpdate = async () => {
-    if (!updateAvailable) return;
-    try { setUpdateProgress(0); let downloaded = 0; let length = 0;
-      await updateAvailable.downloadAndInstall((event) => {
-        if (event.event === "Started") length = event.data.contentLength ?? 0;
-        if (event.event === "Progress") { downloaded += event.data.chunkLength; if (length) setUpdateProgress(Math.round(downloaded / length * 100)); }
-        if (event.event === "Finished") setUpdateProgress(100);
-      }); setUpdateDownloaded(true); setUpdateMessage("更新已安装完成，点击下方按钮立即重启生效。");
-    } catch (error) { setUpdateMessage(`更新失败: ${String(error)}`); setUpdateProgress(null); }
-  };
-  const restartApp = async () => {
-    try { setUpdateMessage("正在重启应用..."); await invoke("restart_app"); }
-    catch (error) { setUpdateMessage(`重启失败: ${String(error)}`); }
-  };
   const openHostTerminal = async (host: Host) => {
     try { const message = await invoke<string>("open_host_terminal", { name: host.name });
       snapshotNoticeActive.current = false; setNotice(message); }
@@ -426,7 +419,8 @@ export default function App() {
   return <main><Sidebar hosts={hosts} advancedMode={advancedMode} notice={notice} supervisor={snapshot?.supervisor}
     scheduler={snapshot?.scheduler} path={snapshot?.path}
     version={appVersion} hasUpdate={Boolean(updateAvailable)} openHost={openHost} openHostTerminal={openHostTerminal}
-    openSettings={() => { settingsDirty.current = false;
+    openSettings={() => { settingsDirty.current = false; settingsInstanceRef.current += 1;
+      settingsBaseRef.current = { path: snapshot?.path, generation: snapshot?.configGeneration };
       if (snapshot) { setSettingsForm(settingsFromSnapshot(snapshot.config.settings)); setConfigPath(snapshot.path); }
       setConfigMessage(""); setPanel("settings"); }}
     openAbout={() => setAboutOpen(true)} />
@@ -446,7 +440,8 @@ export default function App() {
       <BatchToolbar tunnels={sortedTunnels} groups={hostGroups} selectedIds={batch.selectedIds} setSelectedIds={batch.setSelectedIds}
         busy={batch.busy} cancelRequested={batch.cancelRequested} progress={batch.progress} retry={batch.retry}
         result={batch.result} run={runBatch} requestCancel={batch.requestCancel} />
-      <TunnelList hosts={hosts} tunnels={tunnels} statuses={statuses} groups={displayedGroups} groupByHost={groupByHost}
+      <TunnelList hosts={hosts} tunnels={tunnels} statuses={statuses} activeInstances={snapshot?.activeInstances ?? []}
+        groups={displayedGroups} groupByHost={groupByHost}
         collapsedGroups={collapsedGroups} viewMode={viewMode} advancedMode={advancedMode} selectedIds={batch.selectedIds}
         pinnedIds={pinnedIds} batchBusy={batch.busy} copiedId={copiedId}
         hasActiveFilter={Boolean(searchQuery.trim() || statusFilter !== "all")}
@@ -462,7 +457,7 @@ export default function App() {
         if (host) { setPanel(null); setKeyWizardHost(host); } } : undefined} />}
     {panel === "tunnel" && <TunnelFormModal editing={tunnelEditing} form={tunnelForm}
       setForm={(next) => {
-        if (next.localPort !== tunnelForm.localPort || next.kind === "remote") {
+        if (next.localPort !== tunnelForm.localPort || next.localHost !== tunnelForm.localHost || next.kind === "remote") {
           portEditedRef.current = true; portRequestId.current += 1;
         }
         tunnelFormKindRef.current = next.kind;
@@ -470,11 +465,13 @@ export default function App() {
       }} hosts={hosts}
       advancedMode={advancedMode || tunnelForm.kind !== "local" || tunnelForm.gatewayPorts || !!tunnelForm.customOptionsText}
       showAdvanced={showAdvancedTunnel} setShowAdvanced={setShowAdvancedTunnel} conflict={conflict}
-      error={formError} close={closePanel} save={saveTunnel} remove={removeTunnel}
+      error={formError} close={closePanel} save={saveTunnel} remove={(name) => removeTunnel(name)}
       randomPort={async () => {
         const requestId = ++portRequestId.current; const host = tunnelForm.localHost;
+        const instanceId = tunnelInstanceRef.current;
         try { const port = await fetchAvailablePort(host);
-          if (requestId === portRequestId.current && validInteger(port, 1)) { setTunnelForm((form) =>
+          if (requestId === portRequestId.current && instanceId === tunnelInstanceRef.current
+            && tunnelFormKindRef.current !== "remote" && validInteger(port, 1)) { setTunnelForm((form) =>
             form.localHost === host ? { ...form, localPort: port } : form); setFormError(""); } }
         catch (error) { if (requestId === portRequestId.current) setFormError(`无法分配空闲端口：${String(error)}`); }
       }} />}

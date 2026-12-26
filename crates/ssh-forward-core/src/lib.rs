@@ -148,17 +148,12 @@ fn resolve_auth(
     }
 }
 
-/// 新建（`original_name` 为 `None`）或编辑服务器。
-///
-/// 整个过程在同一把跨进程文件锁内完成，避免并发写入互相覆盖。
-pub fn upsert_host(
-    path: &Path,
+/// 在给定配置上新建（`original_name` 为 `None`）或编辑服务器，不读写磁盘。
+pub fn upsert_host_in_config(
+    config: &mut Config,
     original_name: Option<&str>,
     draft: HostDraft,
 ) -> Result<Host, CoreError> {
-    let _guard = ConfigLock::acquire(path)?;
-    let mut config = load(path)?;
-
     let index = match original_name {
         Some(name) => Some(
             config
@@ -210,13 +205,26 @@ pub fn upsert_host(
         Some(position) => config.hosts[position] = host.clone(),
         None => config.hosts.push(host.clone()),
     }
+    Ok(host)
+}
+
+/// 新建（`original_name` 为 `None`）或编辑服务器。
+///
+/// 整个过程在同一把跨进程文件锁内完成，避免并发写入互相覆盖。
+pub fn upsert_host(
+    path: &Path,
+    original_name: Option<&str>,
+    draft: HostDraft,
+) -> Result<Host, CoreError> {
+    let _guard = ConfigLock::acquire(path)?;
+    let mut config = load(path)?;
+    let host = upsert_host_in_config(&mut config, original_name, draft)?;
     save(path, &config)?;
     Ok(host)
 }
 
-pub fn remove_host(path: &Path, name: &str) -> Result<(), CoreError> {
-    let _guard = ConfigLock::acquire(path)?;
-    let mut config = load(path)?;
+/// 在给定配置上删除服务器，不读写磁盘。
+pub fn remove_host_in_config(config: &mut Config, name: &str) -> Result<(), CoreError> {
     let position = config
         .hosts
         .iter()
@@ -233,19 +241,23 @@ pub fn remove_host(path: &Path, name: &str) -> Result<(), CoreError> {
         )));
     }
     config.hosts.remove(position);
+    Ok(())
+}
+
+pub fn remove_host(path: &Path, name: &str) -> Result<(), CoreError> {
+    let _guard = ConfigLock::acquire(path)?;
+    let mut config = load(path)?;
+    remove_host_in_config(&mut config, name)?;
     save(path, &config)?;
     Ok(())
 }
 
-/// 新建（`original_name` 为 `None`）或编辑转发。
-pub fn upsert_tunnel(
-    path: &Path,
+/// 在给定配置上新建（`original_name` 为 `None`）或编辑转发，不读写磁盘。
+pub fn upsert_tunnel_in_config(
+    config: &mut Config,
     original_name: Option<&str>,
     draft: TunnelDraft,
 ) -> Result<Tunnel, CoreError> {
-    let _guard = ConfigLock::acquire(path)?;
-    let mut config = load(path)?;
-
     let index = match original_name {
         Some(name) => Some(
             config
@@ -320,19 +332,37 @@ pub fn upsert_tunnel(
         Some(position) => config.tunnels[position] = tunnel.clone(),
         None => config.tunnels.push(tunnel.clone()),
     }
+    Ok(tunnel)
+}
+
+/// 新建（`original_name` 为 `None`）或编辑转发。
+pub fn upsert_tunnel(
+    path: &Path,
+    original_name: Option<&str>,
+    draft: TunnelDraft,
+) -> Result<Tunnel, CoreError> {
+    let _guard = ConfigLock::acquire(path)?;
+    let mut config = load(path)?;
+    let tunnel = upsert_tunnel_in_config(&mut config, original_name, draft)?;
     save(path, &config)?;
     Ok(tunnel)
 }
 
-pub fn remove_tunnel(path: &Path, name: &str) -> Result<(), CoreError> {
-    let _guard = ConfigLock::acquire(path)?;
-    let mut config = load(path)?;
+/// 在给定配置上删除转发，不读写磁盘。
+pub fn remove_tunnel_in_config(config: &mut Config, name: &str) -> Result<(), CoreError> {
     let position = config
         .tunnels
         .iter()
         .position(|tunnel| tunnel.name == name)
         .ok_or_else(|| CoreError::NotFound(format!("tunnel '{name}' was not found")))?;
     config.tunnels.remove(position);
+    Ok(())
+}
+
+pub fn remove_tunnel(path: &Path, name: &str) -> Result<(), CoreError> {
+    let _guard = ConfigLock::acquire(path)?;
+    let mut config = load(path)?;
+    remove_tunnel_in_config(&mut config, name)?;
     save(path, &config)?;
     Ok(())
 }

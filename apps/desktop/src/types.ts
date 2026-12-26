@@ -77,6 +77,17 @@ export type SshConfigHostCandidate = {
   privateKey?: string;
 };
 
+export type ActiveInstance = {
+  instanceId: number;
+  tunnelId: string;
+  name: string;
+  localListen: string;
+  targetSummary: string;
+  state: string;
+  removedFromConfig: boolean;
+  configDrift?: string;
+};
+
 export type Snapshot = {
   path: string;
   version?: string;
@@ -89,6 +100,7 @@ export type Snapshot = {
   scheduler?: { active: number; pending: number; limit: number };
   config: { settings: Settings; hosts: Host[]; tunnels: Tunnel[] };
   statuses: Record<string, Status>;
+  activeInstances?: ActiveInstance[];
 };
 
 export type TunnelGroup = {
@@ -121,6 +133,7 @@ export type TunnelForm = {
   kind: TunnelType;
   localHost: string;
   localPort: number;
+  reverseLocalPort: string;
   remoteHost: string;
   remotePort: number;
   gatewayPorts: boolean;
