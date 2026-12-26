@@ -3,8 +3,8 @@ mod runtime;
 use std::path::Path;
 
 use ssh_forward_config::{
-    Auth, AuthType, Config, ConfigError, ConfigLock, Endpoint, Host, Tunnel, TunnelType,
-    listen_addresses_conflict, load, save,
+    Auth, AuthType, Config, ConfigError, ConfigLock, Endpoint, Host, SaveCondition, Tunnel,
+    TunnelType, listen_addresses_conflict, load, save_with_condition,
 };
 use ssh_forward_ssh::{ForwardSpec, OpenSshForward, SshError};
 use thiserror::Error;
@@ -208,6 +208,31 @@ pub fn upsert_host_in_config(
     Ok(host)
 }
 
+fn mutate_locked_config<T>(
+    path: &Path,
+    mutate: impl FnOnce(&mut Config) -> Result<T, CoreError>,
+) -> Result<T, CoreError> {
+    let _guard = ConfigLock::acquire(path)?;
+    let initial_bytes = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(CoreError::Config(ConfigError::Read {
+                path: path.to_path_buf(),
+                source,
+            }));
+        }
+    };
+    let mut config = load(path)?;
+    let value = mutate(&mut config)?;
+    let condition = match initial_bytes.as_deref() {
+        Some(bytes) => SaveCondition::MustMatchBytes(bytes),
+        None => SaveCondition::MustNotExist,
+    };
+    save_with_condition(path, &config, condition)?;
+    Ok(value)
+}
+
 /// 新建（`original_name` 为 `None`）或编辑服务器。
 ///
 /// 整个过程在同一把跨进程文件锁内完成，避免并发写入互相覆盖。
@@ -216,11 +241,9 @@ pub fn upsert_host(
     original_name: Option<&str>,
     draft: HostDraft,
 ) -> Result<Host, CoreError> {
-    let _guard = ConfigLock::acquire(path)?;
-    let mut config = load(path)?;
-    let host = upsert_host_in_config(&mut config, original_name, draft)?;
-    save(path, &config)?;
-    Ok(host)
+    mutate_locked_config(path, |config| {
+        upsert_host_in_config(config, original_name, draft)
+    })
 }
 
 /// 在给定配置上删除服务器，不读写磁盘。
@@ -245,11 +268,7 @@ pub fn remove_host_in_config(config: &mut Config, name: &str) -> Result<(), Core
 }
 
 pub fn remove_host(path: &Path, name: &str) -> Result<(), CoreError> {
-    let _guard = ConfigLock::acquire(path)?;
-    let mut config = load(path)?;
-    remove_host_in_config(&mut config, name)?;
-    save(path, &config)?;
-    Ok(())
+    mutate_locked_config(path, |config| remove_host_in_config(config, name))
 }
 
 /// 在给定配置上新建（`original_name` 为 `None`）或编辑转发，不读写磁盘。
@@ -341,11 +360,9 @@ pub fn upsert_tunnel(
     original_name: Option<&str>,
     draft: TunnelDraft,
 ) -> Result<Tunnel, CoreError> {
-    let _guard = ConfigLock::acquire(path)?;
-    let mut config = load(path)?;
-    let tunnel = upsert_tunnel_in_config(&mut config, original_name, draft)?;
-    save(path, &config)?;
-    Ok(tunnel)
+    mutate_locked_config(path, |config| {
+        upsert_tunnel_in_config(config, original_name, draft)
+    })
 }
 
 /// 在给定配置上删除转发，不读写磁盘。
@@ -360,11 +377,7 @@ pub fn remove_tunnel_in_config(config: &mut Config, name: &str) -> Result<(), Co
 }
 
 pub fn remove_tunnel(path: &Path, name: &str) -> Result<(), CoreError> {
-    let _guard = ConfigLock::acquire(path)?;
-    let mut config = load(path)?;
-    remove_tunnel_in_config(&mut config, name)?;
-    save(path, &config)?;
-    Ok(())
+    mutate_locked_config(path, |config| remove_tunnel_in_config(config, name))
 }
 
 /// 按名称启动一个转发。

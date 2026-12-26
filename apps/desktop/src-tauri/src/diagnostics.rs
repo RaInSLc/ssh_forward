@@ -20,21 +20,18 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 #[tauri::command]
 pub(crate) async fn get_tunnel_diagnostics(
     name: String,
+    id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || diagnostics_for(&state, &name))
+    tauri::async_runtime::spawn_blocking(move || diagnostics_for(&state, id.as_deref(), &name))
         .await
         .map_err(|error| format!("读取诊断日志失败：{error}"))?
 }
 
-fn diagnostics_for(state: &AppState, name: &str) -> Result<String, String> {
+fn diagnostics_for(state: &AppState, id: Option<&str>, name: &str) -> Result<String, String> {
     let (path, config, _) = crate::snapshot::load_active_config(state)?;
-    let tunnel = config
-        .tunnels
-        .iter()
-        .find(|item| item.name == name)
-        .ok_or_else(|| format!("未找到 Tunnel '{name}'"))?;
+    let tunnel = crate::commands_support::find_tunnel(&config, id, name)?;
     let missing = |p: &Path| format!("暂无诊断信息（日志文件 {} 不存在或为空）", p.display());
     if let Ok(runtime) = state.runtime.lock()
         && let Some(forward) = runtime.running(&tunnel.id)
@@ -54,13 +51,15 @@ fn diagnostics_for(state: &AppState, name: &str) -> Result<String, String> {
 #[tauri::command]
 pub(crate) async fn check_tunnel_health(
     name: String,
+    id: Option<String>,
+    instance_id: Option<u64>,
     probe_http: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let state = state.inner().clone();
     let should_probe = probe_http.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        build_tunnel_health_report(&state, &name, should_probe)
+        build_tunnel_health_report(&state, id.as_deref(), instance_id, &name, should_probe)
     })
     .await
     .map_err(|error| format!("执行健康检查失败：{error}"))?
@@ -68,44 +67,76 @@ pub(crate) async fn check_tunnel_health(
 
 fn build_tunnel_health_report(
     state: &AppState,
+    id: Option<&str>,
+    instance_id: Option<u64>,
     name: &str,
     probe_http: bool,
 ) -> Result<String, String> {
     let (_, config, _) = crate::snapshot::load_active_config(state)?;
-    let tunnel = config
-        .tunnels
-        .iter()
-        .find(|item| item.name == name)
-        .ok_or_else(|| format!("未找到 Tunnel '{name}'"))?;
-    let (status, active_meta) = {
+    let tunnel = crate::commands_support::find_tunnel(&config, id, name)?;
+    let (status, active_meta, matched_instance) = {
         let runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
+        let matched = instance_id.is_none_or(|expected| {
+            runtime
+                .active_instances(&config)
+                .into_iter()
+                .any(|item| item.tunnel_id == tunnel.id && item.instance_id == expected)
+        });
         (
             runtime.status(&tunnel.id),
             runtime
                 .is_active(&tunnel.id)
                 .then(|| runtime.meta(&tunnel.id).cloned())
                 .flatten(),
+            matched,
         )
     };
+    if !matched_instance {
+        return Err("运行实例已变更或已停止，请刷新后重试".into());
+    }
+    let mut effective_config = config.clone();
     let mut effective_tunnel = tunnel.clone();
     let mut drift_banner = None;
     if let Some(meta) = active_meta
         && !meta.same_route_in_config(tunnel, &config)
     {
+        effective_tunnel.kind = meta.kind;
+        effective_tunnel.gateway_ports = meta.gateway_ports;
         effective_tunnel.local.host = meta.local_host.clone();
         effective_tunnel.local.port = meta.local_port;
-        if let (Some(rh), Some(rp)) = (&meta.remote_host, meta.remote_port) {
-            effective_tunnel.remote = Some(ssh_forward_config::Endpoint {
-                host: rh.clone(),
-                port: rp,
-            });
+        effective_tunnel.remote =
+            meta.remote_host
+                .as_ref()
+                .zip(meta.remote_port)
+                .map(|(host, port)| ssh_forward_config::Endpoint {
+                    host: host.clone(),
+                    port,
+                });
+        effective_config.settings.host_key_policy = meta.host_key_policy;
+        if let Some(target_hop) = &meta.target_hop
+            && let Some(host) = effective_config
+                .hosts
+                .iter_mut()
+                .find(|item| item.id == target_hop.id)
+        {
+            host.hostname = target_hop.hostname.clone();
+            host.port = target_hop.port;
+            host.username = target_hop.username.clone();
+            host.auth.kind = target_hop.auth_kind.clone();
+            host.auth.private_key = target_hop.private_key.clone();
+            host.jump_host_id = target_hop.jump_host_id.clone();
         }
         drift_banner = Some(format!(
-            "[运行实例与配置不一致]\n当前仍按运行中端点 ({}:{}) 检查；配置文件已修改为 ({}:{})，重启隧道后生效。\n",
-            meta.local_host, meta.local_port, tunnel.local.host, tunnel.local.port
+            "[运行实例与配置不一致]\n当前仍按运行中实例参数 ({}:{}) 检查；配置文件已修改，重启隧道后按新配置生效。\n",
+            meta.local_host, meta.local_port
         ));
     }
-    let report = format_health_report(&config, &effective_tunnel, status.as_ref(), probe_http);
+    let report = format_health_report(
+        &effective_config,
+        &effective_tunnel,
+        status.as_ref(),
+        probe_http,
+    );
     Ok(match drift_banner {
         Some(banner) => format!("{banner}\n{report}"),
         None => report,

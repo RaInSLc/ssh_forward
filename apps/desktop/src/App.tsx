@@ -134,7 +134,11 @@ export default function App() {
         const fresh = collectAlerts(res.statuses ?? {}, shownAlerts.current);
         setAlerts((current) => mergeAlerts(current, fresh, res.statuses ?? {}));
         if (snapshotNoticeActive.current) { setNotice("配置已同步"); snapshotNoticeActive.current = false; }
-        if (res.config?.settings && !settingsDirty.current) setSettingsForm(settingsFromSnapshot(res.config.settings));
+        if (res.config?.settings && !settingsDirty.current) {
+          const loadedSettings = settingsFromSnapshot(res.config.settings);
+          setSettingsForm(loadedSettings);
+          if (!settingsBaseRef.current.path) { settingsBaseRef.current = { path: res.path, generation: res.configGeneration }; settingsSnapshotRef.current = loadedSettings; }
+        }
         return res;
       } catch (error) {
         if (requestId === snapshotRequestId.current && !switchingConfigRef.current) {
@@ -379,6 +383,7 @@ export default function App() {
       if (switchId !== switchRequestIdRef.current) return;
       ++snapshotRequestId.current; snapshotQueued.current = false; activeConfigPathRef.current = next.path;
       settingsBaseRef.current = { path: next.path, generation: next.configGeneration };
+      settingsSnapshotRef.current = settingsFromSnapshot(next.config.settings);
       setSnapshot(next); setConfigPath(next.path); setUsage(usageRef.current); shownAlerts.current.clear(); setAlerts([]);
       setSettingsForm(settingsFromSnapshot(next.config.settings)); settingsDirty.current = false; batch.reset();
       setFormError(""); setConfigMessage("配置已切换并设为下次启动默认路径"); setNotice("配置已同步");
@@ -413,14 +418,11 @@ export default function App() {
       setConfigMessage(""); setPanel("settings"); }}
     openAbout={() => setAboutOpen(true)} />
     <section className="workspace"><WorkspaceHeader advancedMode={advancedMode} viewMode={viewMode} groupByHost={groupByHost}
-      sortMode={sortMode} theme={theme} hasHosts={!!hosts.length} toggleAdvanced={() => { const next = !advancedMode; setAdvancedMode(next); localStorage.setItem("ssh-forward-advanced-mode", String(next)); }}
+      sortMode={sortMode} theme={theme} hasHosts={!!hosts.length}
+      toggleAdvanced={() => { const next = !advancedMode; setAdvancedMode(next); localStorage.setItem("ssh-forward-advanced-mode", String(next)); }}
       toggleView={() => { const next = viewMode === "grid" ? "table" : "grid"; setViewMode(next); localStorage.setItem("ssh-forward-view-mode", next); }}
       toggleGroup={() => { const next = !groupByHost; setGroupByHost(next); localStorage.setItem("ssh-forward-group-by-host", String(next)); }}
-      toggleSort={() => {
-        const next: SortMode = sortMode === "frequent" ? "config" : "frequent";
-        if (next === "frequent") setUsage(usageRef.current);
-        setSortMode(next); saveSortMode(next);
-      }}
+      toggleSort={() => { const next: SortMode = sortMode === "frequent" ? "config" : "frequent"; if (next === "frequent") setUsage(usageRef.current); setSortMode(next); saveSortMode(next); }}
       toggleTheme={() => setTheme(theme === "light" ? "dark" : "light")} openTunnel={() => void openTunnel()} />
       <p className="operation-notice" role="log" aria-live="polite">{notice}</p>
       <FilterBar tunnels={tunnels} statuses={statuses} query={searchQuery} setQuery={setSearchQuery}

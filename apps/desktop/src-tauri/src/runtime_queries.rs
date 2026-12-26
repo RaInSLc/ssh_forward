@@ -10,6 +10,30 @@ use super::{
 
 pub(crate) type CancelInstanceResult<F> = (Option<u64>, Option<F>, Option<StopSignal>);
 
+fn format_host_port(host: &str, port: u16) -> String {
+    let trimmed = host.trim();
+    let bare = trimmed
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if bare.contains(':') {
+        format!("[{bare}]:{port}")
+    } else {
+        format!("{bare}:{port}")
+    }
+}
+
+fn secret_fingerprint(secret: Option<&str>) -> Option<u64> {
+    secret.map(|value| {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in value.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostHopSummary {
     pub(crate) id: String,
@@ -18,8 +42,12 @@ pub(crate) struct HostHopSummary {
     pub(crate) username: String,
     pub(crate) auth_kind: AuthType,
     pub(crate) private_key: Option<String>,
+    pub(crate) password_fingerprint: Option<u64>,
+    pub(crate) credential_fingerprint: Option<u64>,
     pub(crate) certificate_file: Option<String>,
     pub(crate) identities_only: Option<bool>,
+    pub(crate) compression: Option<bool>,
+    pub(crate) custom_options: Vec<String>,
     pub(crate) jump_host_id: Option<String>,
     pub(crate) proxy_command: Option<String>,
 }
@@ -33,8 +61,12 @@ impl HostHopSummary {
             username: host.username.clone(),
             auth_kind: host.auth.kind.clone(),
             private_key: host.auth.private_key.clone(),
+            password_fingerprint: secret_fingerprint(host.auth.encrypted_password.as_deref()),
+            credential_fingerprint: secret_fingerprint(host.auth.credential_id.as_deref()),
             certificate_file: host.certificate_file.clone(),
             identities_only: host.identities_only,
+            compression: host.compression,
+            custom_options: host.custom_options.clone(),
             jump_host_id: host.jump_host_id.clone(),
             proxy_command: host.proxy_command.clone(),
         }
@@ -51,8 +83,16 @@ pub(crate) struct ActiveTunnelMeta {
     pub(crate) local_port: u16,
     pub(crate) remote_host: Option<String>,
     pub(crate) remote_port: Option<u16>,
+    pub(crate) gateway_ports: bool,
+    pub(crate) auto_open_browser: bool,
+    pub(crate) browser_path: Option<String>,
+    pub(crate) tunnel_custom_options: Vec<String>,
     pub(crate) host_key_policy: HostKeyPolicy,
     pub(crate) connect_timeout_seconds: u16,
+    pub(crate) server_alive_interval_seconds: u16,
+    pub(crate) server_alive_count_max: u16,
+    pub(crate) tcp_keep_alive: bool,
+    pub(crate) settings_compression: bool,
     pub(crate) target_hop: Option<HostHopSummary>,
     pub(crate) jump_hop: Option<HostHopSummary>,
 }
@@ -71,8 +111,16 @@ impl ActiveTunnelMeta {
             local_port: tunnel.local.port,
             remote_host: tunnel.remote.as_ref().map(|item| item.host.clone()),
             remote_port: tunnel.remote.as_ref().map(|item| item.port),
+            gateway_ports: tunnel.gateway_ports,
+            auto_open_browser: tunnel.auto_open_browser,
+            browser_path: tunnel.browser_path.clone(),
+            tunnel_custom_options: tunnel.custom_options.clone(),
             host_key_policy: config.settings.host_key_policy,
             connect_timeout_seconds: config.settings.connect_timeout_seconds,
+            server_alive_interval_seconds: config.settings.server_alive_interval_seconds,
+            server_alive_count_max: config.settings.server_alive_count_max,
+            tcp_keep_alive: config.settings.tcp_keep_alive,
+            settings_compression: config.settings.compression,
             target_hop: target.map(HostHopSummary::from_host),
             jump_hop: jump.map(HostHopSummary::from_host),
         }
@@ -86,8 +134,16 @@ impl ActiveTunnelMeta {
             && self.local_port == current.local_port
             && self.remote_host == current.remote_host
             && self.remote_port == current.remote_port
+            && self.gateway_ports == current.gateway_ports
+            && self.auto_open_browser == current.auto_open_browser
+            && self.browser_path == current.browser_path
+            && self.tunnel_custom_options == current.tunnel_custom_options
             && self.host_key_policy == current.host_key_policy
             && self.connect_timeout_seconds == current.connect_timeout_seconds
+            && self.server_alive_interval_seconds == current.server_alive_interval_seconds
+            && self.server_alive_count_max == current.server_alive_count_max
+            && self.tcp_keep_alive == current.tcp_keep_alive
+            && self.settings_compression == current.settings_compression
             && self.target_hop == current.target_hop
             && self.jump_hop == current.jump_hop
     }
@@ -96,7 +152,7 @@ impl ActiveTunnelMeta {
         match self.kind {
             TunnelType::Dynamic => "SOCKS5 动态代理".into(),
             _ => match (&self.remote_host, self.remote_port) {
-                (Some(host), Some(port)) => format!("{host}:{port}"),
+                (Some(host), Some(port)) => format_host_port(host, port),
                 _ => "未配置".into(),
             },
         }
@@ -205,7 +261,7 @@ impl<F> RuntimeStore<F> {
                 let meta = entry.meta.as_ref()?;
                 let current_tunnel = config.tunnels.iter().find(|item| item.id == *id);
                 let removed_from_config = current_tunnel.is_none();
-                let local_endpoint = format!("{}:{}", meta.local_host, meta.local_port);
+                let local_endpoint = format_host_port(&meta.local_host, meta.local_port);
                 let target_summary = meta.target_summary();
                 let (listen_endpoint, target_endpoint) = match meta.kind {
                     TunnelType::Remote => (

@@ -34,12 +34,17 @@ export function useDiagnostics(
     }
   };
 
-  const showDiagnostics = (name: string) =>
-    openDiagnosticsModal(name, () => invoke<string>("get_tunnel_diagnostics", { name }));
+  const showDiagnostics = (name: string, id?: string) =>
+    openDiagnosticsModal(name, () => invoke<string>("get_tunnel_diagnostics", { name, ...(id ? { id } : {}) }));
 
-  const checkTunnelHealth = (tunnel: Tunnel) =>
+  const checkTunnelHealth = (tunnel: Tunnel, instanceId?: number) =>
     openDiagnosticsModal(tunnel.name, () =>
-      invoke<string>("check_tunnel_health", { name: tunnel.name, probeHttp: false }));
+      invoke<string>("check_tunnel_health", {
+        name: tunnel.name,
+        id: tunnel.id,
+        ...(instanceId !== undefined ? { instanceId } : {}),
+        probeHttp: false,
+      }));
 
   const closeDiagnostics = () => {
     diagnosticsRequestId.current += 1;

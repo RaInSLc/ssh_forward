@@ -5,7 +5,9 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use ssh_forward_config::{Auth, AuthType, ConfigLock, Host, load, save};
+use ssh_forward_config::{
+    Auth, AuthType, ConfigLock, Host, SaveCondition, load, save_with_condition,
+};
 
 use crate::{
     commands_support::ensure_host_has_no_active_tunnels,
@@ -238,6 +240,11 @@ fn commit_key_with_verifier(
     }
 
     let _guard = ConfigLock::acquire(&path).map_err(|error| error.to_string())?;
+    let initial_bytes = match fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("读取配置文件失败：{error}")),
+    };
     let mut latest = load(&path).map_err(|error| error.to_string())?;
     // 文件锁覆盖比较和写入，也检测未经过本进程generation计数的外部修改。
     if serde_json::to_value(&latest).map_err(|error| error.to_string())?
@@ -262,7 +269,11 @@ fn commit_key_with_verifier(
     };
     current.identities_only = Some(true);
     private_snapshot.check()?;
-    save(&path, &latest).map_err(|error| error.to_string())?;
+    let condition = match initial_bytes.as_deref() {
+        Some(bytes) => SaveCondition::MustMatchBytes(bytes),
+        None => SaveCondition::MustNotExist,
+    };
+    save_with_condition(&path, &latest, condition).map_err(|error| error.to_string())?;
     state
         .config_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);

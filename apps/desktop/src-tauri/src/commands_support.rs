@@ -45,7 +45,11 @@ pub(crate) fn with_locked_config<T>(
     if current_bytes != initial_bytes {
         return Err("配置文件在操作期间被外部修改或移走，已中止写入以保护外部变更".into());
     }
-    ssh_forward_config::save_with_baseline(&path, &config, initial_bytes.as_deref())
+    let condition = match initial_bytes.as_deref() {
+        Some(bytes) => ssh_forward_config::SaveCondition::MustMatchBytes(bytes),
+        None => ssh_forward_config::SaveCondition::MustNotExist,
+    };
+    ssh_forward_config::save_with_condition(&path, &config, condition)
         .map_err(|error| error.to_string())?;
     state
         .config_seen_on_disk

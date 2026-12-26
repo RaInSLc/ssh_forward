@@ -69,6 +69,11 @@ pub(crate) fn start_by_id_verified(
     if let Some(expected) = expected_meta
         && !expected.same_route_in_config(&tunnel, &config)
     {
+        if source != StartSource::Manual
+            && let Ok(mut runtime) = state.runtime.lock()
+        {
+            runtime.set_desired(tunnel_id, false);
+        }
         return Err("配置已变更，请刷新后重试".into());
     }
     if source == StartSource::Manual {
@@ -212,7 +217,7 @@ pub(crate) fn start_by_id_verified(
             }
             if generation_changed(state, expected_generation) {
                 release_stale_start(state, tunnel_id, source, &ticket);
-                return Ok(());
+                return stale_generation(source);
             }
             if let Ok(mut runtime) = state.runtime.lock() {
                 runtime.fail_start(

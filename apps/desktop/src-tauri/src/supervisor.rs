@@ -7,8 +7,8 @@ use std::{
 use ssh_forward_config::Config;
 
 use crate::{
-    orchestration::{StartSource, start_by_id},
-    runtime::{AppState, ForwardControl, describe_exit},
+    orchestration::{StartSource, start_by_id_verified},
+    runtime::{ActiveTunnelMeta, AppState, ForwardControl, describe_exit},
 };
 
 const SUPERVISOR_POLL: Duration = Duration::from_millis(250);
@@ -91,7 +91,7 @@ fn run(state: AppState) {
             && state.auto_start_epoch.load(Ordering::Acquire) == auto_start_epoch
         {
             if state.auto_start_cancelled_epoch.load(Ordering::Acquire) != auto_start_epoch {
-                initialize_auto_start_from(&state, &config, generation);
+                initialize_auto_start_from(&state, &config, generation, auto_start_epoch);
             }
             initialized_auto_start_epoch = Some(auto_start_epoch);
         }
@@ -156,16 +156,54 @@ pub(crate) fn scheduler_status(state: &AppState) -> SchedulerStatus {
     }
 }
 
-fn initialize_auto_start_from(state: &AppState, config: &Config, generation: u64) {
+pub(crate) fn approved_auto_start_map(
+    config: &Config,
+) -> std::collections::HashMap<String, ActiveTunnelMeta> {
+    let ids: std::collections::HashSet<String> = auto_start_ids(config).into_iter().collect();
+    config
+        .tunnels
+        .iter()
+        .filter(|tunnel| ids.contains(&tunnel.id))
+        .map(|tunnel| {
+            (
+                tunnel.id.clone(),
+                ActiveTunnelMeta::from_tunnel_in_config(tunnel, config),
+            )
+        })
+        .collect()
+}
+
+fn initialize_auto_start_from(state: &AppState, config: &Config, generation: u64, epoch: u64) {
     let stop_epoch = state.stop_epoch.load(Ordering::Acquire);
-    let ids = auto_start_ids(config);
+    let entries: Vec<(String, ActiveTunnelMeta)> = {
+        let mut guard = state
+            .approved_auto_start
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let map = match guard.as_ref() {
+            Some((approved_epoch, map)) if *approved_epoch == epoch => map.clone(),
+            _ => {
+                let map = approved_auto_start_map(config);
+                *guard = Some((epoch, map.clone()));
+                map
+            }
+        };
+        map.into_iter().collect()
+    };
     if let Ok(mut runtime) = state.runtime.lock() {
-        for id in &ids {
+        for (id, _) in &entries {
             runtime.set_desired(id, true);
         }
     }
-    for id in ids {
-        enqueue_start(state, id, StartSource::AutoStart, generation, stop_epoch);
+    for (id, meta) in entries {
+        enqueue_start(
+            state,
+            id,
+            StartSource::AutoStart,
+            generation,
+            stop_epoch,
+            Some(meta),
+        );
     }
 }
 
@@ -270,7 +308,14 @@ fn start_due_retries(state: &AppState, generation: u64) {
             });
         if eligible {
             let stop_epoch = state.stop_epoch.load(Ordering::Acquire);
-            enqueue_start(state, id, StartSource::Reconnect, generation, stop_epoch);
+            enqueue_start(
+                state,
+                id,
+                StartSource::Reconnect,
+                generation,
+                stop_epoch,
+                None,
+            );
         } else if let Ok(mut runtime) = state.runtime.lock() {
             runtime.set_desired(&id, false);
         }
@@ -280,7 +325,7 @@ fn start_due_retries(state: &AppState, generation: u64) {
 pub(crate) fn requeue_for_current_generation(state: &AppState, id: String, source: StartSource) {
     let generation = state.config_generation.load(Ordering::Acquire);
     let stop_epoch = state.stop_epoch.load(Ordering::Acquire);
-    enqueue_start(state, id, source, generation, stop_epoch);
+    enqueue_start(state, id, source, generation, stop_epoch, None);
 }
 
 fn enqueue_start(
@@ -289,6 +334,7 @@ fn enqueue_start(
     source: StartSource,
     generation: u64,
     stop_epoch: u64,
+    expected_meta: Option<ActiveTunnelMeta>,
 ) {
     let mut pending = match state.pending_starts.lock() {
         Ok(pending) => pending,
@@ -296,11 +342,11 @@ fn enqueue_start(
     };
     if !pending
         .iter()
-        .any(|(queued, _, queued_generation, queued_stop)| {
+        .any(|(queued, _, queued_generation, queued_stop, _)| {
             queued == &id && *queued_generation == generation && *queued_stop == stop_epoch
         })
     {
-        pending.push_back((id, source, generation, stop_epoch));
+        pending.push_back((id, source, generation, stop_epoch, expected_meta));
     }
 }
 
@@ -321,7 +367,7 @@ fn dispatch_pending(state: &AppState) {
             Ok(mut pending) => pending.pop_front(),
             Err(poisoned) => poisoned.into_inner().pop_front(),
         };
-        let Some((id, source, generation, stop_epoch)) = request else {
+        let Some((id, source, generation, stop_epoch, expected_meta)) = request else {
             break;
         };
         if state.stop_epoch.load(Ordering::Acquire) != stop_epoch {
@@ -335,9 +381,14 @@ fn dispatch_pending(state: &AppState) {
         } else {
             continue;
         };
-        if let Some(handle) =
-            spawn_start(state.clone(), id, source, effective_generation, stop_epoch)
-        {
+        if let Some(handle) = spawn_start(
+            state.clone(),
+            id,
+            source,
+            effective_generation,
+            stop_epoch,
+            expected_meta,
+        ) {
             workers.push(handle);
         }
     }
@@ -353,18 +404,20 @@ fn spawn_start(
     source: StartSource,
     generation: u64,
     stop_epoch: u64,
+    expected_meta: Option<ActiveTunnelMeta>,
 ) -> Option<thread::JoinHandle<()>> {
     let worker_state = state.clone();
     let worker_id = id.clone();
     let handle = thread::Builder::new()
         .name(format!("tunnel-start-{id}"))
         .spawn(move || {
-            let _ = start_by_id(
+            let _ = start_by_id_verified(
                 &worker_state,
                 &worker_id,
                 source,
                 Some(generation),
                 Some(stop_epoch),
+                expected_meta.as_ref(),
             );
         });
     let Ok(handle) = handle else {

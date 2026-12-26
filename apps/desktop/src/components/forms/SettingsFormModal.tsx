@@ -27,6 +27,7 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
   useEffect(() => {
     scanRequestIdRef.current += 1;
     setImportCandidates([]);
+    setToolsBusy(false);
   }, [activePath]);
 
   useEffect(() => {
@@ -78,7 +79,7 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
       if (scanId !== scanRequestIdRef.current) return;
       setToolsMessage(String(err));
     } finally {
-      if (scanId === scanRequestIdRef.current) setToolsBusy(false);
+      setToolsBusy(false);
     }
   };
 

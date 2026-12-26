@@ -60,6 +60,7 @@ fn main() {
                     message: None,
                 })),
                 last_known_config: Arc::new(Mutex::new(None)),
+                approved_auto_start: Arc::new(Mutex::new(None)),
                 config_seen_on_disk: Arc::new(AtomicBool::new(seen_on_disk)),
                 tray_ready: Arc::new(AtomicBool::new(false)),
             };

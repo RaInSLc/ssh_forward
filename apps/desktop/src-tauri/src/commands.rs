@@ -8,8 +8,7 @@ use tauri::{AppHandle, State};
 
 use crate::{
     commands_support::{
-        ensure_host_has_no_active_tunnels, find_host, find_tunnel, stop_by_id, tunnel_by_name,
-        with_locked_config,
+        ensure_host_has_no_active_tunnels, find_host, find_tunnel, stop_by_id, with_locked_config,
     },
     diagnostics::remove_tunnel_logs,
     inputs::{HostInput, SettingsInput, TunnelInput, host_draft, tunnel_draft},
@@ -101,14 +100,18 @@ pub(crate) fn set_config_path(
         .config_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
         + 1;
-    state
+    let new_epoch = state
         .auto_start_epoch
-        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+        + 1;
     state
         .config_seen_on_disk
         .store(true, std::sync::atomic::Ordering::Release);
     if let Ok(mut cached) = state.last_known_config.lock() {
         *cached = Some(loaded.clone());
+    }
+    if let Ok(mut approved) = state.approved_auto_start.lock() {
+        *approved = Some((new_epoch, supervisor::approved_auto_start_map(&loaded)));
     }
     runtime.clear_inactive();
     *path_guard = candidate.clone();
@@ -283,6 +286,7 @@ pub(crate) async fn delete_tunnel(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let mut stopped = false;
         let (tid, path) = with_locked_config(
             &state,
             expected_path.as_deref(),
@@ -292,11 +296,21 @@ pub(crate) async fn delete_tunnel(
                 let tid = tunnel.id.clone();
                 let current_name = tunnel.name.clone();
                 stop_by_id(&state, &tid, None)?;
+                stopped = true;
                 remove_tunnel_in_config(config, &current_name)
                     .map_err(|error| error.to_string())?;
                 Ok((tid, path.to_path_buf()))
             },
-        )?;
+        )
+        .map_err(|error| {
+            if stopped {
+                format!(
+                    "运行中的 Tunnel 实例已停止，但配置未删除（已保留外部变更或原文件）：{error}"
+                )
+            } else {
+                error
+            }
+        })?;
         remove_tunnel_logs(&path, &tid);
         Ok(())
     })
@@ -344,16 +358,31 @@ pub(crate) async fn start_tunnel(
 #[tauri::command]
 pub(crate) fn open_tunnel_in_browser(
     name: String,
+    id: Option<String>,
+    instance_id: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let (_, _, mut tunnel) = tunnel_by_name(&state, &name)?;
-    if let Ok(runtime) = state.runtime.lock()
-        && runtime.is_active(&tunnel.id)
+    let (_, config, _) = crate::snapshot::load_active_config(&state)?;
+    let mut tunnel = find_tunnel(&config, id.as_deref(), &name)?.clone();
+    let runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
+    if let Some(expected) = instance_id {
+        let matched = runtime
+            .active_instances(&config)
+            .into_iter()
+            .any(|item| item.tunnel_id == tunnel.id && item.instance_id == expected);
+        if !matched {
+            return Err("运行实例已变更或已停止，请刷新后重试".into());
+        }
+    }
+    if runtime.is_active(&tunnel.id)
         && let Some(meta) = runtime.meta(&tunnel.id)
     {
+        tunnel.kind = meta.kind;
         tunnel.local.host = meta.local_host.clone();
         tunnel.local.port = meta.local_port;
+        tunnel.browser_path = meta.browser_path.clone();
     }
+    drop(runtime);
     open_in_browser(&tunnel)
 }
 

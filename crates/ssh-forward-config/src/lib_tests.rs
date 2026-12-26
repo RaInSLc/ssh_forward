@@ -187,6 +187,21 @@ fn save_with_baseline_rejects_external_modification_before_replace() {
     let _ = fs::remove_file(lock_path(&path));
 }
 
+#[test]
+fn save_with_condition_must_not_exist_rejects_existing_file() {
+    let path = scratch_path("must-not-exist.json");
+    let mut external = Config::default();
+    external.hosts.push(sample_password_host());
+    save(&path, &external).unwrap();
+
+    let err =
+        save_with_condition(&path, &Config::default(), SaveCondition::MustNotExist).unwrap_err();
+    assert!(matches!(err, ConfigError::Write { .. }));
+    assert_eq!(load(&path).unwrap().hosts.len(), 1);
+
+    let _ = fs::remove_file(&path);
+}
+
 fn host_named(name: &str) -> Host {
     Host {
         id: uuid::Uuid::new_v4().to_string(),

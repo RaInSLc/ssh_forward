@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.49] - 2026-12-26
+
+### Fixed
+- **P1-2 首建条件原子写入与全写入入口统一**：`ssh_forward_config::save_with_condition` 新增 `SaveCondition::MustNotExist`（优先通过 `fs::hard_link` 实现 OS 级原子非覆盖首建），并统一接入 `ssh-forward-core`（CLI）、桌面 `with_locked_config` 与 `key_provisioning` 密钥提交；`delete_tunnel` 若停机后写盘中止则明确提示“实例已停止，配置未删除”。
+- **P1-3 全拨号参数校对、实例级诊断/打开与反向拒绝返回**：`ActiveTunnelMeta` 增补保活、压缩、自动打开、访问路径、网关端口、自定义选项及密码/凭据不可逆指纹摘要；`open_tunnel_in_browser`、`check_tunnel_health` 与 `get_tunnel_diagnostics` 绑定 `id` / `instanceId` 并完整还原运行中实例的类型/端点/策略；`orchestration` 修订变更且等待失败时不再静默返回 `Ok(())`；`ActiveInstance` 端点统一按 RFC 方括号格式化 IPv6。
+- **P1-4 同窗口切换导入保护、初读回填基线与冻结自启队列**：`switchConfigPath` 成功时同步重置 `settingsSnapshotRef`，防止同窗口切换后导入放行旧草稿覆盖新策略；初读回填未编辑表单时同步建立基线；切换或迟到扫描后立即释放 `toolsBusy`；`AppState.approved_auto_start` 与 `PendingStart` 冻结每次切换核准的自启隧道及完整路由参数，出队与首次初始化均校验一致后方可执行。
+
 ## [0.1.48] - 2026-12-26
 
 ### Fixed

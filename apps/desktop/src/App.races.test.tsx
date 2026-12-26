@@ -204,4 +204,72 @@ describe("P1-4 / P1-5 前端防竞态回归", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_settings",
       expect.objectContaining({ expectedGeneration: 1 })));
   });
+
+  it("同窗口从甲切到乙并外部改乙为严格策略后导入主机，旧设置草稿仍以旧修订提交而被拒", async () => {
+    const snapA = {
+      ...makeSnapshot("D:/a.json", 48, 1),
+      config: { ...makeSnapshot("D:/a.json", 48, 1).config, settings: { ...makeSnapshot("D:/a.json", 48, 1).config.settings, host_key_policy: "strict" as const } },
+    };
+    const snapBInitial = makeSnapshot("D:/b.json", 10, 2);
+    const snapBStrict = {
+      ...makeSnapshot("D:/b.json", 48, 3),
+      config: { ...makeSnapshot("D:/b.json", 48, 3).config, settings: { ...makeSnapshot("D:/b.json", 48, 3).config.settings, host_key_policy: "strict" as const } },
+    };
+    let getSnapCount = 0;
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_app_preferences") return Promise.resolve({ closeToTray: true, autoLaunch: false });
+      if (command === "get_snapshot") {
+        getSnapCount += 1;
+        return Promise.resolve(getSnapCount === 1 ? snapA : snapBStrict);
+      }
+      if (command === "set_config_path") return Promise.resolve(snapBInitial);
+      if (command === "import_ssh_config_hosts") return Promise.resolve([{ name: "h2", hostname: "10.0.0.6", port: 22, username: "ops" }]);
+      return Promise.resolve(undefined);
+    });
+    render(<App />);
+    await screen.findByText("server");
+    fireEvent.click(screen.getByRole("button", { name: "全局网络与保活设置" }));
+    fireEvent.change(screen.getByLabelText("配置文件路径"), { target: { value: "D:/b.json" } });
+    fireEvent.click(screen.getByRole("button", { name: "切换配置" }));
+    await waitFor(() => expect((screen.getByLabelText("连接超时时间 (ConnectTimeout，秒)") as HTMLInputElement).value).toBe("10"));
+    fireEvent.change(screen.getByLabelText("连接超时时间 (ConnectTimeout，秒)"), { target: { value: "13" } });
+    fireEvent.click(screen.getByRole("button", { name: "从 ~/.ssh/config 导入" }));
+    await screen.findByRole("button", { name: "导入" });
+    fireEvent.click(screen.getByRole("button", { name: "导入" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_host", expect.anything()));
+    fireEvent.click(screen.getByRole("button", { name: "保存全局设置" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_settings",
+      expect.objectContaining({ expectedPath: "D:/b.json", expectedGeneration: 2 })));
+  });
+
+  it("同窗口从甲切到乙且无外部修改时，编辑超时并导入主机后可携带新修订保存", async () => {
+    const snapA = makeSnapshot("D:/a.json", 48, 1);
+    const snapB = makeSnapshot("D:/b.json", 10, 2);
+    const snapBAfterImport = makeSnapshot("D:/b.json", 10, 3);
+    let getSnapCount = 0;
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_app_preferences") return Promise.resolve({ closeToTray: true, autoLaunch: false });
+      if (command === "get_snapshot") {
+        getSnapCount += 1;
+        return Promise.resolve(getSnapCount === 1 ? snapA : snapBAfterImport);
+      }
+      if (command === "set_config_path") return Promise.resolve(snapB);
+      if (command === "import_ssh_config_hosts") return Promise.resolve([{ name: "h2", hostname: "10.0.0.6", port: 22, username: "ops" }]);
+      return Promise.resolve(undefined);
+    });
+    render(<App />);
+    await screen.findByText("server");
+    fireEvent.click(screen.getByRole("button", { name: "全局网络与保活设置" }));
+    fireEvent.change(screen.getByLabelText("配置文件路径"), { target: { value: "D:/b.json" } });
+    fireEvent.click(screen.getByRole("button", { name: "切换配置" }));
+    await waitFor(() => expect((screen.getByLabelText("连接超时时间 (ConnectTimeout，秒)") as HTMLInputElement).value).toBe("10"));
+    fireEvent.change(screen.getByLabelText("连接超时时间 (ConnectTimeout，秒)"), { target: { value: "13" } });
+    fireEvent.click(screen.getByRole("button", { name: "从 ~/.ssh/config 导入" }));
+    await screen.findByRole("button", { name: "导入" });
+    fireEvent.click(screen.getByRole("button", { name: "导入" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_host", expect.anything()));
+    fireEvent.click(screen.getByRole("button", { name: "保存全局设置" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_settings",
+      expect.objectContaining({ expectedPath: "D:/b.json", expectedGeneration: 3 })));
+  });
 });

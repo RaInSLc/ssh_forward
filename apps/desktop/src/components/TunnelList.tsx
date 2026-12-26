@@ -29,8 +29,8 @@ type Props = {
   edit: (tunnel: Tunnel) => void;
   duplicate: (tunnel: Tunnel) => void;
   remove: (name: string, id?: string) => Promise<void>;
-  diagnostics: (name: string) => Promise<void>;
-  checkHealth: (tunnel: Tunnel) => Promise<void>;
+  diagnostics: (name: string, id?: string) => Promise<void>;
+  checkHealth: (tunnel: Tunnel, instanceId?: number) => Promise<void>;
   editHost: (host: Host) => void;
 };
 
@@ -139,18 +139,28 @@ function ToggleButton({ model, props, compact = false }: {
   </button>;
 }
 
+function activeInstanceFor(props: Props, tunnel: Tunnel) {
+  return props.activeInstances?.find((item) => item.tunnelId === tunnel.id && !item.removedFromConfig);
+}
+
 function UtilityActions({ model, props, compact = false }: {
   model: TunnelPresentation; props: Props; compact?: boolean;
 }) {
   const prefix = compact ? "tbl" : "card";
   const copyId = `${prefix}-${model.tunnel.type}-${model.tunnel.id}`;
   const action = props.action;
+  const instance = activeInstanceFor(props, model.tunnel);
+  const copyTarget = instance?.configDrift
+    ? (instance.tunnelKind === "remote" ? instance.targetSummary : instance.localListen)
+    : model.copyAddress;
   return <>
     {model.tunnel.type === "local" && <button className={compact ? "btn-sm" : undefined}
-      disabled={!model.running} onClick={() => void action("open_tunnel_in_browser", { name: model.tunnel.name })}>
+      disabled={!model.running} onClick={() => void action("open_tunnel_in_browser", {
+        id: model.tunnel.id, instanceId: instance?.instanceId, name: model.tunnel.name,
+      })}>
       {compact ? "打开" : "打开浏览器"}</button>}
     <button className={compact ? "btn-sm" : undefined} disabled={!model.running}
-      onClick={() => props.copy(model.copyAddress, copyId)}>
+      onClick={() => props.copy(copyTarget, copyId)}>
       {props.copiedId === copyId ? "✓ 已复制" : compact ? "复制" : model.copyLabel}</button>
   </>;
 }
@@ -183,7 +193,7 @@ function TableRow({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
     <td><div className="table-actions"><UtilityActions model={model} props={props} compact />
       <ToggleButton model={model} props={props} compact />
       <button className="btn-sm" title="检查转发连通性"
-        onClick={() => void props.checkHealth(tunnel)}>检查</button>
+        onClick={() => void props.checkHealth(tunnel, activeInstanceFor(props, tunnel)?.instanceId)}>检查</button>
       <button className="btn-sm" onClick={() => props.edit(tunnel)}>编辑</button>
       <button className="btn-sm" aria-label="创建副本" title="以该条目为模板创建新条目"
         onClick={() => props.duplicate(tunnel)}>副本</button>
@@ -221,7 +231,7 @@ function TunnelCard({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
       <ToggleButton model={model} props={props} />
     </div>
     <div className="actions actions-secondary">
-      <button title="检查转发连通性" onClick={() => void props.checkHealth(tunnel)}>检查</button>
+      <button title="检查转发连通性" onClick={() => void props.checkHealth(tunnel, activeInstanceFor(props, tunnel)?.instanceId)}>检查</button>
       <button onClick={() => props.edit(tunnel)}>编辑</button>
       <button title="以该条目为模板创建新条目" onClick={() => props.duplicate(tunnel)}>创建副本</button>
       <button className="danger-link actions-danger-end" onClick={() => void props.remove(tunnel.name, tunnel.id)}>删除</button>

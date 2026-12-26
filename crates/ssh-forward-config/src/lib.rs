@@ -58,8 +58,15 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum SaveCondition<'a> {
+    Unconditional,
+    MustNotExist,
+    MustMatchBytes(&'a [u8]),
+}
+
 pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
-    save_with_baseline(path, config, None)
+    save_with_condition(path, config, SaveCondition::Unconditional)
 }
 
 /// 在完成临时文件写入与落盘同步后、执行最终原子替换前的提交边界再次核对原件字节，
@@ -68,6 +75,18 @@ pub fn save_with_baseline(
     path: &Path,
     config: &Config,
     expected_bytes: Option<&[u8]>,
+) -> Result<(), ConfigError> {
+    let condition = match expected_bytes {
+        Some(bytes) => SaveCondition::MustMatchBytes(bytes),
+        None => SaveCondition::Unconditional,
+    };
+    save_with_condition(path, config, condition)
+}
+
+pub fn save_with_condition(
+    path: &Path,
+    config: &Config,
+    condition: SaveCondition<'_>,
 ) -> Result<(), ConfigError> {
     validate(config)?;
     if let Some(parent) = path
@@ -92,31 +111,89 @@ pub fn save_with_baseline(
                 source,
             })?;
         drop(temporary);
-        if let Some(expected) = expected_bytes {
-            let current = match fs::read(path) {
-                Ok(bytes) => Some(bytes),
-                Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
+        match condition {
+            SaveCondition::Unconditional => {
+                fs::rename(&temporary_path, path).map_err(|source| ConfigError::Replace {
+                    temporary_path: temporary_path.clone(),
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+            }
+            SaveCondition::MustNotExist => match fs::hard_link(&temporary_path, path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&temporary_path);
+                }
+                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(ConfigError::Write {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::AlreadyExists,
+                            "目标配置文件在首次创建前已出现，已中止写入以保护外部文件",
+                        ),
+                    });
+                }
+                Err(source) if source.kind() == std::io::ErrorKind::Unsupported => {
+                    match fs::symlink_metadata(path) {
+                        Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
+                            fs::rename(&temporary_path, path).map_err(|err| {
+                                ConfigError::Replace {
+                                    temporary_path: temporary_path.clone(),
+                                    path: path.to_path_buf(),
+                                    source: err,
+                                }
+                            })?;
+                        }
+                        Ok(_) => {
+                            return Err(ConfigError::Write {
+                                path: path.to_path_buf(),
+                                source: std::io::Error::new(
+                                    std::io::ErrorKind::AlreadyExists,
+                                    "目标配置文件在首次创建前已出现，已中止写入以保护外部文件",
+                                ),
+                            });
+                        }
+                        Err(meta_err) => {
+                            return Err(ConfigError::Read {
+                                path: path.to_path_buf(),
+                                source: meta_err,
+                            });
+                        }
+                    }
+                }
                 Err(source) => {
-                    return Err(ConfigError::Read {
+                    return Err(ConfigError::Replace {
+                        temporary_path: temporary_path.clone(),
                         path: path.to_path_buf(),
                         source,
                     });
                 }
-            };
-            if current.as_deref() != Some(expected) {
-                return Err(ConfigError::Write {
+            },
+            SaveCondition::MustMatchBytes(expected) => {
+                let current = match fs::read(path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(source) => {
+                        return Err(ConfigError::Read {
+                            path: path.to_path_buf(),
+                            source,
+                        });
+                    }
+                };
+                if current.as_deref() != Some(expected) {
+                    return Err(ConfigError::Write {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::other(
+                            "配置文件在提交替换前已被外部修改或移走，已中止覆盖",
+                        ),
+                    });
+                }
+                fs::rename(&temporary_path, path).map_err(|source| ConfigError::Replace {
+                    temporary_path: temporary_path.clone(),
                     path: path.to_path_buf(),
-                    source: std::io::Error::other(
-                        "配置文件在提交替换前已被外部修改或移走，已中止覆盖",
-                    ),
-                });
+                    source,
+                })?;
             }
         }
-        fs::rename(&temporary_path, path).map_err(|source| ConfigError::Replace {
-            temporary_path: temporary_path.clone(),
-            path: path.to_path_buf(),
-            source,
-        })?;
         Ok(())
     })();
     if result.is_err() {

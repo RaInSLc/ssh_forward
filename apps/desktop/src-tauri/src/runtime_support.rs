@@ -12,7 +12,14 @@ use std::{
 };
 
 pub(crate) type StopSignal = Arc<(Mutex<bool>, Condvar)>;
-pub(crate) type PendingStart = (String, crate::orchestration::StartSource, u64, u64);
+pub(crate) type ApprovedAutoStartMap = HashMap<String, crate::runtime::ActiveTunnelMeta>;
+pub(crate) type PendingStart = (
+    String,
+    crate::orchestration::StartSource,
+    u64,
+    u64,
+    Option<crate::runtime::ActiveTunnelMeta>,
+);
 
 pub(crate) fn new_stop_signal() -> StopSignal {
     Arc::new((Mutex::new(false), Condvar::new()))
@@ -78,6 +85,8 @@ pub(crate) struct AppState {
     pub(crate) supervisor_health: Arc<Mutex<SupervisorHealth>>,
     /// 最近一次成功读取的配置缓存（不含运行态），用于配置盘暂时损坏或消失时按 ID/名称停止活动隧道。
     pub(crate) last_known_config: Arc<Mutex<Option<Config>>>,
+    /// 当前切换代次已核准自动启动的隧道及预期路由参数，防止文件替换后意外启动未授权配置。
+    pub(crate) approved_auto_start: Arc<Mutex<Option<(u64, ApprovedAutoStartMap)>>>,
     /// 当前路径是否已在磁盘上存在过，避免既有文件移走后静默退化为空配置。
     pub(crate) config_seen_on_disk: Arc<AtomicBool>,
     pub(crate) tray_ready: Arc<AtomicBool>,

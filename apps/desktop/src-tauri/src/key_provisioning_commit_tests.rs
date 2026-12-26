@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::{RuntimeStore, SupervisorHealth};
+use ssh_forward_config::save;
 use std::{
     collections::VecDeque,
     sync::{
@@ -56,6 +57,7 @@ impl Fixture {
                 message: None,
             })),
             last_known_config: Arc::new(Mutex::new(None)),
+            approved_auto_start: Arc::new(Mutex::new(None)),
             config_seen_on_disk: Arc::new(AtomicBool::new(false)),
             tray_ready: Arc::new(AtomicBool::new(false)),
         };
