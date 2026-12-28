@@ -273,13 +273,11 @@ fn commit_key_with_verifier(
         Some(bytes) => SaveCondition::MustMatchBytes(bytes),
         None => SaveCondition::MustNotExist,
     };
+    let _path_guard = state.config_path.lock().map_err(|_| "配置路径锁不可用")?;
     save_with_condition(&path, &latest, condition).map_err(|error| error.to_string())?;
-    if let Ok(mut cached) = state.last_known_config.lock() {
-        *cached = Some(latest);
-    }
-    state
-        .config_generation
-        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    crate::snapshot::record_saved(state, &path, &latest);
+    drop(_path_guard);
+    crate::authorization::track_edit(state, &path, &config, &latest);
     Ok(key)
 }
 

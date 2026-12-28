@@ -9,7 +9,9 @@ use std::{
 
 const STABLE_CONNECTION_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
-pub(crate) use self::queries::{ActiveInstance, ActiveTunnelMeta, HostHopSummary};
+pub(crate) use self::queries::{
+    ActiveInstance, ActiveTunnelMeta, HostHopSummary, format_host_port,
+};
 pub(crate) use crate::runtime_support::{
     AppState, ForwardControl, StartTicket, StopSignal, SupervisorHealth, TunnelStatus,
     cleanup_forwards, describe_exit, new_stop_signal, notify_stop_signal, now_unix_ms,
@@ -24,10 +26,13 @@ pub(crate) struct RuntimeStore<F> {
 
 struct RuntimeEntry<F> {
     desired: bool,
+    initial_auto: bool,
+    source: Option<crate::orchestration::StartSource>,
     attempt: u32,
     reconnect_count: u32,
     open_on_ready: bool,
     meta: Option<ActiveTunnelMeta>,
+    records: Option<crate::trust::Records>,
     phase: RuntimePhase<F>,
 }
 
@@ -35,6 +40,7 @@ enum RuntimePhase<F> {
     Starting {
         generation: u64,
         cancelled: Arc<AtomicBool>,
+        handshake: Option<Box<starts::Handshake<F>>>,
     },
     Running {
         generation: u64,
@@ -76,10 +82,13 @@ impl<F> RuntimeStore<F> {
             .entry(id.into())
             .or_insert_with(|| RuntimeEntry {
                 desired,
+                initial_auto: false,
+                source: None,
                 attempt: 0,
                 reconnect_count: 0,
                 open_on_ready: false,
                 meta: None,
+                records: None,
                 phase: RuntimePhase::Stopped(None),
             });
         entry.desired = desired;
@@ -112,10 +121,13 @@ impl<F> RuntimeStore<F> {
             .entry(id.into())
             .or_insert_with(|| RuntimeEntry {
                 desired: true,
+                initial_auto: false,
+                source: None,
                 attempt: 0,
                 reconnect_count: 0,
                 open_on_ready: false,
                 meta: None,
+                records: None,
                 phase: RuntimePhase::Stopped(None),
             });
         if !entry.desired
@@ -137,6 +149,7 @@ impl<F> RuntimeStore<F> {
             entry.attempt = 0;
             entry.reconnect_count = 0;
         }
+        entry.records = None;
         entry.open_on_ready |= request_open;
         let generation = self.next_generation;
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
@@ -144,6 +157,7 @@ impl<F> RuntimeStore<F> {
         entry.phase = RuntimePhase::Starting {
             generation,
             cancelled: Arc::clone(&cancelled),
+            handshake: None,
         };
         Some(StartTicket {
             generation,
@@ -171,6 +185,7 @@ impl<F> RuntimeStore<F> {
                 started_at_ms: now_unix_ms(),
                 channel_warning: None,
             };
+            entry.initial_auto = false;
             let open_browser = entry.open_on_ready;
             entry.open_on_ready = false;
             Ok(open_browser)
@@ -221,18 +236,6 @@ impl<F> RuntimeStore<F> {
         }
     }
 
-    /// 配置变更导致自动启动/重连 ticket 过期时释放占位，但保留 desired=true 供按新配置重入队。
-    pub(crate) fn requeue_start(&mut self, id: &str, ticket: &StartTicket) {
-        let Some(entry) = self.entries.get_mut(id) else {
-            return;
-        };
-        if matches!(&entry.phase, RuntimePhase::Starting { generation, .. } if *generation == ticket.generation)
-        {
-            ticket.cancelled.store(true, Ordering::Release);
-            entry.phase = RuntimePhase::Stopped(None);
-        }
-    }
-
     pub(crate) fn fail_spawn(&mut self, id: &str, error: String, reconnect: bool, now: Instant) {
         let next_gen = self.next_generation;
         self.next_generation += 1;
@@ -241,10 +244,13 @@ impl<F> RuntimeStore<F> {
             .entry(id.into())
             .or_insert_with(|| RuntimeEntry {
                 desired: true,
+                initial_auto: false,
+                source: None,
                 attempt: 0,
                 reconnect_count: 0,
                 open_on_ready: false,
                 meta: None,
+                records: None,
                 phase: RuntimePhase::Stopped(None),
             });
         if matches!(
@@ -449,6 +455,9 @@ impl<F> RuntimeStore<F> {
         }
     }
 }
+
+#[path = "runtime_starts.rs"]
+mod starts;
 
 #[path = "runtime_queries.rs"]
 mod queries;

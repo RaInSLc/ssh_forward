@@ -3561,7 +3561,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-forward"
-version = "0.1.50"
+version = "0.1.52"
 dependencies = [
  "anyhow",
  "clap",
@@ -3574,17 +3574,19 @@ dependencies = [
 
 [[package]]
 name = "ssh-forward-config"
-version = "0.1.50"
+version = "0.1.52"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "ssh-forward-core"
-version = "0.1.50"
+version = "0.1.52"
 dependencies = [
  "ssh-forward-config",
  "ssh-forward-ssh",
@@ -3594,11 +3596,12 @@ dependencies = [
 
 [[package]]
 name = "ssh-forward-desktop"
-version = "0.1.50"
+version = "0.1.52"
 dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+ "sha2",
  "ssh-forward-config",
  "ssh-forward-core",
  "ssh-forward-ssh",
@@ -3606,18 +3609,20 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "ssh-forward-ssh"
-version = "0.1.50"
+version = "0.1.52"
 dependencies = [
  "base64 0.22.1",
  "libc",
  "serde_json",
  "ssh-forward-config",
  "thiserror 2.0.20",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 

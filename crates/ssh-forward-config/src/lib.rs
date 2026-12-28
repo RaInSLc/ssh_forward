@@ -1,4 +1,5 @@
 mod browser;
+mod commit;
 mod model;
 mod validation;
 
@@ -37,7 +38,12 @@ pub fn sanitize_for_sharing(config: &Config) -> Config {
 }
 
 pub fn load(path: &Path) -> Result<Config, ConfigError> {
-    if !path.exists() {
+    if !path.try_exists().map_err(|source| ConfigError::Read {
+        path: path.into(),
+        source,
+    })? {
+        #[cfg(windows)]
+        commit::ensure_reconciled(path)?;
         return Ok(Config::default());
     }
 
@@ -69,8 +75,7 @@ pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
     save_with_condition(path, config, SaveCondition::Unconditional)
 }
 
-/// 在完成临时文件写入与落盘同步后、执行最终原子替换前的提交边界再次核对原件字节，
-/// 缩小不遵守 `ConfigLock` 的外部修改并发窗口。
+/// 已有文件使用条件替换。没有基线的旧调用者仍显式采用无条件写入。
 pub fn save_with_baseline(
     path: &Path,
     config: &Config,
@@ -89,6 +94,18 @@ pub fn save_with_condition(
     condition: SaveCondition<'_>,
 ) -> Result<(), ConfigError> {
     validate(config)?;
+    let mut serialized =
+        serde_json::to_vec_pretty(config).expect("config serialization cannot fail");
+    serialized.push(b'\n');
+    write_with_condition(path, &serialized, condition)
+}
+
+/// 对受同一文件锁保护的配置、信任记录共用提交边界，原样写入，不添加换行。
+pub fn write_with_condition(
+    path: &Path,
+    bytes: &[u8],
+    condition: SaveCondition<'_>,
+) -> Result<(), ConfigError> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -99,107 +116,21 @@ pub fn save_with_condition(
         })?;
     }
 
-    let serialized = serde_json::to_vec_pretty(config).expect("config serialization cannot fail");
+    #[cfg(windows)]
+    commit::ensure_reconciled(path)?;
     let (temporary_path, mut temporary) = create_temporary(path)?;
-    let result = (|| {
-        temporary
-            .write_all(&serialized)
-            .and_then(|_| temporary.write_all(b"\n"))
-            .and_then(|_| temporary.sync_all())
-            .map_err(|source| ConfigError::Write {
-                path: temporary_path.clone(),
-                source,
-            })?;
-        drop(temporary);
-        match condition {
-            SaveCondition::Unconditional => {
-                fs::rename(&temporary_path, path).map_err(|source| ConfigError::Replace {
-                    temporary_path: temporary_path.clone(),
-                    path: path.to_path_buf(),
-                    source,
-                })?;
-            }
-            SaveCondition::MustNotExist => match fs::hard_link(&temporary_path, path) {
-                Ok(()) => {
-                    let _ = fs::remove_file(&temporary_path);
-                }
-                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
-                    return Err(ConfigError::Write {
-                        path: path.to_path_buf(),
-                        source: std::io::Error::new(
-                            std::io::ErrorKind::AlreadyExists,
-                            "目标配置文件在首次创建前已出现，已中止写入以保护外部文件",
-                        ),
-                    });
-                }
-                Err(source) if source.kind() == std::io::ErrorKind::Unsupported => {
-                    match fs::symlink_metadata(path) {
-                        Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
-                            fs::rename(&temporary_path, path).map_err(|err| {
-                                ConfigError::Replace {
-                                    temporary_path: temporary_path.clone(),
-                                    path: path.to_path_buf(),
-                                    source: err,
-                                }
-                            })?;
-                        }
-                        Ok(_) => {
-                            return Err(ConfigError::Write {
-                                path: path.to_path_buf(),
-                                source: std::io::Error::new(
-                                    std::io::ErrorKind::AlreadyExists,
-                                    "目标配置文件在首次创建前已出现，已中止写入以保护外部文件",
-                                ),
-                            });
-                        }
-                        Err(meta_err) => {
-                            return Err(ConfigError::Read {
-                                path: path.to_path_buf(),
-                                source: meta_err,
-                            });
-                        }
-                    }
-                }
-                Err(source) => {
-                    return Err(ConfigError::Replace {
-                        temporary_path: temporary_path.clone(),
-                        path: path.to_path_buf(),
-                        source,
-                    });
-                }
-            },
-            SaveCondition::MustMatchBytes(expected) => {
-                let current = match fs::read(path) {
-                    Ok(bytes) => Some(bytes),
-                    Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(source) => {
-                        return Err(ConfigError::Read {
-                            path: path.to_path_buf(),
-                            source,
-                        });
-                    }
-                };
-                if current.as_deref() != Some(expected) {
-                    return Err(ConfigError::Write {
-                        path: path.to_path_buf(),
-                        source: std::io::Error::other(
-                            "配置文件在提交替换前已被外部修改或移走，已中止覆盖",
-                        ),
-                    });
-                }
-                fs::rename(&temporary_path, path).map_err(|source| ConfigError::Replace {
-                    temporary_path: temporary_path.clone(),
-                    path: path.to_path_buf(),
-                    source,
-                })?;
-            }
-        }
-        Ok(())
-    })();
-    if result.is_err() {
+    let written = temporary
+        .write_all(bytes)
+        .and_then(|_| temporary.sync_all());
+    drop(temporary);
+    if let Err(source) = written {
         let _ = fs::remove_file(&temporary_path);
+        return Err(ConfigError::Write {
+            path: temporary_path,
+            source,
+        });
     }
-    result
+    commit::publish(path, &temporary_path, condition)
 }
 
 fn create_temporary(path: &Path) -> Result<(PathBuf, fs::File), ConfigError> {

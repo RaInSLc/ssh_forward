@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 import type { Action, ActiveInstance, Host, Status, Tunnel, TunnelGroup, ViewMode } from "../types";
-import { presentTunnel, type TunnelPresentation } from "../tunnelPresentation";
+import { accessAddress, presentTunnel, type TunnelPresentation } from "../tunnelPresentation";
 import { formatUptime } from "../tunnelUsage";
 
 type Props = {
@@ -29,7 +29,8 @@ type Props = {
   edit: (tunnel: Tunnel) => void;
   duplicate: (tunnel: Tunnel) => void;
   remove: (name: string, id?: string) => Promise<void>;
-  diagnostics: (name: string, id?: string) => Promise<void>;
+  configGeneration?: number;
+  diagnostics: (name: string, id?: string, instanceId?: number, expectedGeneration?: number) => Promise<void>;
   checkHealth: (tunnel: Tunnel, instanceId?: number) => Promise<void>;
   editHost: (host: Host) => void;
 };
@@ -95,18 +96,20 @@ function GroupHeader({ group, props, cards = false }: { group: TunnelGroup; prop
 }
 
 function Route({ model, compact = false }: { model: TunnelPresentation; compact?: boolean }) {
+  const address = model.tunnel.type === "remote" && model.copyAddress !== model.sourceAddress
+    ? <small className="scope-hint">复制地址 · {model.copyAddress}</small> : null;
   if (compact) {
-    return <div className="table-route-cell"><span className="table-dest-desc">
+    return <><div className="table-route-cell"><span className="table-dest-desc">
       {model.sourceLabel} <code className="port-badge">{model.sourceAddress}</code>
     </span><span className="route-arrow">➔</span><span className="table-dest-desc">
         {model.targetLabel} <code>{model.targetAddress}</code>
-      </span></div>;
+      </span></div>{address}</>;
   }
-  return <div className="tunnel-route"><div className="route-desc">
+  return <><div className="tunnel-route"><div className="route-desc">
     <span className="route-endpoint"><span>{model.sourceLabel}：</span><strong>{model.sourceAddress}</strong></span>
     <span className="route-arrow" aria-hidden="true">→</span>
     <span className="route-endpoint"><span>{model.targetLabel}：</span><strong>{model.targetAddress}</strong></span>
-  </div></div>;
+  </div></div>{address}</>;
 }
 
 function RuntimeMeta({ model }: { model: TunnelPresentation }) {
@@ -143,6 +146,30 @@ function activeInstanceFor(props: Props, tunnel: Tunnel) {
   return props.activeInstances?.find((item) => item.tunnelId === tunnel.id && !item.removedFromConfig);
 }
 
+function displayedTunnel(props: Props, tunnel: Tunnel): TunnelPresentation {
+  const configured = presentTunnel(tunnel, props.hosts, statusOf(props, tunnel));
+  const run = activeInstanceFor(props, tunnel);
+  if (!run || !(run.configDrift || configured.status.configDrift)) return configured;
+  const kind = run.tunnelKind ?? tunnel.type;
+  const remote = kind === "remote";
+  const dynamic = kind === "dynamic";
+  const actual = presentTunnel({
+    ...tunnel, type: kind, gateway_ports: run.gatewayPorts ?? false,
+  }, props.hosts, configured.status);
+  const next = `下次启动 · ${configured.modeShort} · ${configured.sourceAddress} → ${configured.targetAddress}`;
+  const target = run.targetHostname;
+  const nodes = ["本机", run.jumpHostname, target].filter(Boolean);
+  return {
+    ...actual,
+    sourceAddress: remote ? run.targetSummary : run.localListen,
+    targetAddress: remote ? run.localListen : dynamic ? (target || "动态目标") : run.targetSummary,
+    copyAddress: accessAddress(kind, remote ? run.targetSummary : run.localListen, target),
+    routeChain: remote ? `${nodes.join(" <- ")}（反向回传）` : nodes.join(" -> "),
+    scopeHint: remote ? "远端监听以服务端策略为准" : "当前使用运行实例的监听地址",
+    status: { ...actual.status, configDrift: `${run.configDrift || actual.status.configDrift}\n${next}` },
+  };
+}
+
 function UtilityActions({ model, props, compact = false }: {
   model: TunnelPresentation; props: Props; compact?: boolean;
 }) {
@@ -151,17 +178,11 @@ function UtilityActions({ model, props, compact = false }: {
   const prefix = compact ? "tbl" : "card";
   const copyId = `${prefix}-${runningKind}-${model.tunnel.id}`;
   const action = props.action;
-  const copyAddress = instance?.configDrift
-    ? (runningKind === "dynamic"
-      ? `socks5://${instance.localListen}`
-      : runningKind === "remote"
-        ? instance.targetSummary
-        : instance.localListen)
-    : model.copyAddress;
+  const copyAddress = model.copyAddress;
   const copyLabel = runningKind === "dynamic"
     ? "复制代理"
     : runningKind === "remote"
-      ? "复制远端绑定地址"
+      ? copyAddress === model.sourceAddress ? "复制远端绑定地址" : "复制远端访问地址"
       : "复制地址";
   return <>
     {runningKind === "local" && <button className={compact ? "btn-sm" : undefined}
@@ -170,7 +191,7 @@ function UtilityActions({ model, props, compact = false }: {
       })}>
       {compact ? "打开" : "打开浏览器"}</button>}
     <button className={compact ? "btn-sm" : undefined} disabled={!model.running}
-      onClick={() => props.copy(copyAddress, copyId)}>
+      title={`复制 ${copyAddress}`} onClick={() => props.copy(copyAddress, copyId)}>
       {props.copiedId === copyId ? "✓ 已复制" : compact ? "复制" : copyLabel}</button>
   </>;
 }
@@ -178,26 +199,29 @@ function UtilityActions({ model, props, compact = false }: {
 function ErrorDetails({ model, props, compact = false }: {
   model: TunnelPresentation; props: Props; compact?: boolean;
 }) {
+  const instance = activeInstanceFor(props, model.tunnel);
+  const showLog = () => props.diagnostics(model.tunnel.name, model.tunnel.id,
+    model.running ? instance?.instanceId : undefined, props.configGeneration);
   const drift = model.status.configDrift;
   const text = [drift, model.status.message].filter(Boolean).join("\n");
   if (!text) return null;
   if (compact) return <div className="table-error-hint">{text}
-    {model.status.message && <button type="button" className="error-action-btn" onClick={() => void props.diagnostics(model.tunnel.name)}>
+    {model.status.message && <button type="button" className="error-action-btn" onClick={() => void showLog()}>
       查看诊断日志</button>}</div>;
   return <div className="error-box"><p className="error-text">{text}</p>
     {model.status.message && <div className="error-actions"><button type="button" className="error-action-btn"
-      onClick={() => void props.diagnostics(model.tunnel.name)}>查看诊断日志</button>
+      onClick={() => void showLog()}>查看诊断日志</button>
       {model.host && <button type="button" className="error-action-btn"
         onClick={() => props.editHost(model.host!)}>去修改服务器“{model.host.name}”的设置</button>}
     </div>}</div>;
 }
 
 function TableRow({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
-  const model = presentTunnel(tunnel, props.hosts, statusOf(props, tunnel));
+  const model = displayedTunnel(props, tunnel);
   return <tr key={tunnel.id}><td><div className="table-title-cell"><Selection model={model} props={props} />
     <PinButton tunnel={tunnel} props={props} />
-    <strong>{tunnel.name}</strong>{props.advancedMode && <span className={`mode-badge ${tunnel.type}`}>{model.modeShort}</span>}
-    {props.advancedMode && tunnel.gateway_ports && <span className="mode-badge gateway">共享</span>}
+    <strong>{tunnel.name}</strong>{props.advancedMode && <span className={`mode-badge ${model.tunnel.type}`}>{model.modeShort}</span>}
+    {props.advancedMode && model.tunnel.gateway_ports && <span className="mode-badge gateway">共享</span>}
   </div><ErrorDetails model={model} props={props} compact /></td>
     <td><Route model={model} compact /></td><td><StatusBadge model={model} /></td>
     <td><div className="table-actions"><UtilityActions model={model} props={props} compact />
@@ -226,14 +250,14 @@ function TunnelTable({ props }: { props: Props }) {
 }
 
 function TunnelCard({ tunnel, props }: { tunnel: Tunnel; props: Props }) {
-  const model = presentTunnel(tunnel, props.hosts, statusOf(props, tunnel));
-  return <article className={`tunnel-card ${tunnel.type}`}><div className="tunnel-head"><div>
+  const model = displayedTunnel(props, tunnel);
+  return <article className={`tunnel-card ${model.tunnel.type}`}><div className="tunnel-head"><div>
     <div className="tunnel-title-row"><Selection model={model} props={props} />
       <PinButton tunnel={tunnel} props={props} /><h2>{tunnel.name}</h2>
-      {props.advancedMode && <span className={`mode-badge ${tunnel.type}`}>{model.modeLong}</span>}
-      {props.advancedMode && tunnel.gateway_ports && <span className="mode-badge gateway">局域网共享</span>}
+      {props.advancedMode && <span className={`mode-badge ${model.tunnel.type}`}>{model.modeLong}</span>}
+      {props.advancedMode && model.tunnel.gateway_ports && <span className="mode-badge gateway">局域网共享</span>}
     </div><Route model={model} /><div className="tunnel-route-extra">
-      {model.host?.jump_host_id && <span className="route-chain">{model.routeChain}</span>}
+      {(model.host?.jump_host_id || activeInstanceFor(props, tunnel)?.jumpHostname) && model.routeChain && <span className="route-chain">{model.routeChain}</span>}
       {model.scopeHint && <span className="scope-hint">{model.scopeHint}</span>}
     </div></div><StatusBadge model={model} /></div>
     <ErrorDetails model={model} props={props} />

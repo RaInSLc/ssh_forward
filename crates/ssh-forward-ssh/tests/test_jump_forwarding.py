@@ -334,7 +334,11 @@ def exercise_reverse(cli, path, config, target):
     tunnel = config["tunnels"][0]
     tunnel.update(id=str(uuid.uuid4()), type="remote", remote={"host": LOOPBACK, "port": port})
     path.write_text(json.dumps(config), encoding="utf-8")
-    log = path.parent / "logs" / f"tunnel-{tunnel['id']}.log"
+    # Match ssh_forward_core::runtime::config_path_tag (low 32 bits of FNV-1a).
+    tag = 0xCBF29CE484222325
+    for byte in path.name.encode("utf-8"):
+        tag = ((tag ^ byte) * 0x100000001B3) & 0xFFFFFFFF
+    log = path.parent / "logs" / f"cfg-{tag:08x}-tunnel-{tunnel['id']}.log"
     target.reverse_address = (LOOPBACK, port)
     try:
         with running_cli(cli, path) as process:

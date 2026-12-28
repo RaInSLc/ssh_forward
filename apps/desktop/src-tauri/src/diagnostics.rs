@@ -10,7 +10,7 @@ use ssh_forward_core::tunnel_log_path;
 use ssh_forward_ssh::rotated_log_path;
 use tauri::State;
 
-use crate::runtime::{AppState, TunnelStatus};
+use crate::runtime::{AppState, TunnelStatus, format_host_port};
 
 const DIAGNOSTIC_LINE_LIMIT: usize = 200;
 const LOG_TAIL_READ_BYTES: u64 = 64 * 1024;
@@ -21,31 +21,74 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) async fn get_tunnel_diagnostics(
     name: String,
     id: Option<String>,
+    instance_id: Option<u64>,
+    expected_generation: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || diagnostics_for(&state, id.as_deref(), &name))
-        .await
-        .map_err(|error| format!("读取诊断日志失败：{error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        diagnostics_for(
+            &state,
+            id.as_deref(),
+            &name,
+            instance_id,
+            expected_generation,
+        )
+    })
+    .await
+    .map_err(|error| format!("读取诊断日志失败：{error}"))?
 }
 
-fn diagnostics_for(state: &AppState, id: Option<&str>, name: &str) -> Result<String, String> {
-    let (path, config, _) = crate::snapshot::load_active_config(state)?;
-    let tunnel = crate::commands_support::find_tunnel(&config, id, name)?;
-    let missing = |p: &Path| format!("暂无诊断信息（日志文件 {} 不存在或为空）", p.display());
-    if let Ok(runtime) = state.runtime.lock()
-        && let Some(forward) = runtime.running(&tunnel.id)
-    {
+fn diagnostics_for(
+    state: &AppState,
+    id: Option<&str>,
+    name: &str,
+    instance_id: Option<u64>,
+    expected_generation: Option<u64>,
+) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    let epoch = state.auto_start_epoch.load(Ordering::Acquire);
+    let (path, tid) = if let (Some(id), Some(instance)) = (id, instance_id) {
+        let path = state
+            .config_path
+            .lock()
+            .map_err(|_| "配置路径锁不可用")?
+            .clone();
+        let mut runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
+        let forward = runtime
+            .running_mut(id, Some(instance))
+            .ok_or("运行实例已变更或不在运行中，请刷新后重试")?;
         let text = forward.diagnostics_text();
         if !text.is_empty() {
             return Ok(text);
         }
-        if let Some(log_path) = forward.log_path() {
-            return read_log_tail(log_path).ok_or_else(|| missing(log_path));
+        (path, id.to_owned())
+    } else {
+        let (path, config, generation) = crate::snapshot::load_active_config(state)?;
+        if expected_generation.is_some_and(|expected| expected != generation) {
+            return Err("配置已变更，请刷新后重试".into());
         }
+        let tunnel = crate::commands_support::find_tunnel(&config, id, name)?;
+        (path, tunnel.id.clone())
+    };
+    let log_path = tunnel_log_path(&path, &tid);
+    let text = read_log_tail(&log_path);
+    if epoch != state.auto_start_epoch.load(Ordering::Acquire)
+        || instance_id.is_some_and(|expected| {
+            !state
+                .runtime
+                .lock()
+                .is_ok_and(|mut runtime| runtime.running_mut(&tid, Some(expected)).is_some())
+        })
+    {
+        return Err("运行实例已变更或已停止，请刷新后重试".into());
     }
-    let log_path = tunnel_log_path(&path, &tunnel.id);
-    read_log_tail(&log_path).ok_or_else(|| missing(&log_path))
+    text.ok_or_else(|| {
+        format!(
+            "暂无诊断信息（日志文件 {} 不存在或为空）",
+            log_path.display()
+        )
+    })
 }
 
 #[tauri::command]
@@ -75,7 +118,7 @@ fn build_tunnel_health_report(
     let (_, config, _) = crate::snapshot::load_active_config(state)?;
     let tunnel = crate::commands_support::find_tunnel(&config, id, name)?;
     let (status, active_meta, matched_instance, owner_pid) = {
-        let runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
+        let mut runtime = state.runtime.lock().map_err(|_| "Tunnel 运行时锁不可用")?;
         let matched = instance_id.is_none_or(|expected| {
             runtime
                 .active_instances(&config)
@@ -83,8 +126,8 @@ fn build_tunnel_health_report(
                 .any(|item| item.tunnel_id == tunnel.id && item.instance_id == expected)
         });
         let pid = runtime
-            .running(&tunnel.id)
-            .and_then(crate::runtime::ForwardControl::process_id);
+            .running_mut(&tunnel.id, instance_id)
+            .and_then(|forward| forward.is_running().ok()?.then_some(forward.id()));
         (
             runtime.status(&tunnel.id),
             runtime
@@ -157,8 +200,8 @@ fn build_tunnel_health_report(
             apply_hop(&mut effective_config.hosts, jump_hop);
         }
         drift_banner = Some(format!(
-            "[运行实例与配置不一致]\n当前仍按运行中实例参数 ({}:{}) 检查；配置文件已修改，重启隧道后按新配置生效。\n",
-            meta.local_host, meta.local_port
+            "[运行实例与配置不一致]\n当前仍按运行中实例参数 ({}) 检查；配置文件已修改，重启隧道后按新配置生效。\n",
+            format_host_port(&meta.local_host, meta.local_port)
         ));
     }
     let report = format_health_report_with_pid(
@@ -168,6 +211,14 @@ fn build_tunnel_health_report(
         probe_http,
         owner_pid,
     );
+    if let Some(instance) = instance_id
+        && !state
+            .runtime
+            .lock()
+            .is_ok_and(|mut runtime| runtime.running_mut(&tunnel.id, Some(instance)).is_some())
+    {
+        return Err("健康检查期间实例已改变，已丢弃旧结果".into());
+    }
     Ok(match drift_banner {
         Some(banner) => format!("{banner}\n{report}"),
         None => report,
@@ -245,7 +296,7 @@ fn format_health_report_with_pid(
         TunnelType::Remote => {
             let remote_ep = tunnel.remote.as_ref().map_or_else(
                 || "未配置".into(),
-                |remote| format!("{}:{}", remote.host, remote.port),
+                |remote| format_host_port(&remote.host, remote.port),
             );
             let listen_note = if state_name == "running" {
                 format!("由远端 SSH 服务端监听 {remote_ep}（已收到绑定确认），本机不监听该端口")
@@ -262,38 +313,16 @@ fn format_health_report_with_pid(
                     "本地端口监听归属：隧道未运行（跳过端口探测，避免误判其它进程占用）".into(),
                 );
                 lines.push("业务层探测：未发送应用层请求".into());
+            } else if tunnel.kind == TunnelType::Dynamic && probe_http {
+                lines.push("动态代理需要 SOCKS 协商，未发送 HTTP 请求".into());
             } else {
-                match connect_local(probe_addr) {
-                    Ok(mut stream) => {
-                        let ownership_error = owner_pid.and_then(|pid| {
-                            crate::platform::verify_local_port_ownership(&[probe_addr], pid).err()
-                        });
-                        if let Some(err) = ownership_error {
-                            lines.push(format!(
-                                "本地端口监听归属：异常（端口 {probe_addr} 虽可连通，但{err}）"
-                            ));
-                            lines.push(
-                                "业务层探测：未发送应用层请求（端口非当前 SSH 实例持有）".into(),
-                            );
-                        } else {
-                            lines.push(format!("本地端口监听归属：正常（已连通 {}）", probe_addr));
-                            if probe_http {
-                                lines.push(format!(
-                                    "业务层探测（HTTP 只读）：{}",
-                                    probe_http_head(&mut stream)
-                                ));
-                            } else {
-                                lines.push(
-                                    "业务层探测：仅验证本地端口连通性，未发送应用层请求".into(),
-                                );
-                            }
-                        }
+                match checked_probe(probe_addr, owner_pid, probe_http) {
+                    Ok(evidence) => {
+                        lines.push(format!("本地端口监听归属：正常（已连通 {probe_addr}）"));
+                        lines.push(evidence);
                     }
                     Err(error) => {
-                        lines.push(format!(
-                            "本地端口监听归属：未连通（{}：{error}）",
-                            probe_addr
-                        ));
+                        lines.push(format!("本地端口监听归属：未确认（{error}）"));
                         lines.push("业务层探测：未发送应用层请求".into());
                     }
                 }
@@ -324,10 +353,10 @@ pub(crate) fn format_tunnel_route(config: &Config, tunnel: &Tunnel) -> String {
         ),
         None => format!("本机 -> 目标机({target_label})"),
     };
-    let local_ep = format!("{}:{}", tunnel.local.host, tunnel.local.port);
+    let local_ep = format_host_port(&tunnel.local.host, tunnel.local.port);
     let remote_ep = tunnel.remote.as_ref().map_or_else(
         || "未配置".into(),
-        |remote| format!("{}:{}", remote.host, remote.port),
+        |remote| format_host_port(&remote.host, remote.port),
     );
     match tunnel.kind {
         TunnelType::Local => {
@@ -350,7 +379,11 @@ pub(crate) fn format_tunnel_route(config: &Config, tunnel: &Tunnel) -> String {
 }
 
 fn host_label(host: &Host) -> String {
-    format!("{} ({}:{})", host.name, host.hostname, host.port)
+    format!(
+        "{} ({})",
+        host.name,
+        format_host_port(&host.hostname, host.port)
+    )
 }
 
 fn is_loopback_name(host: &str) -> bool {
@@ -371,6 +404,23 @@ fn local_probe_addr(host: &str, port: u16) -> SocketAddr {
         .ok()
         .and_then(|mut iter| iter.next())
         .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port)))
+}
+
+fn checked_probe(addr: SocketAddr, pid: Option<u32>, http: bool) -> Result<String, String> {
+    let pid = pid.ok_or("无法获取当前 SSH 进程，请稍后重试")?;
+    // Do not even dial a known replacement. Recheck after connecting before sending HEAD.
+    crate::platform::verify_local_port_ownership(&[addr], pid)?;
+    let mut stream = connect_local(addr).map_err(|error| format!("{addr} 未连通：{error}"))?;
+    let _probe = crate::tcp::Probe::track(&stream);
+    crate::platform::verify_local_port_ownership(&[addr], pid)?;
+    if http {
+        Ok(format!(
+            "业务层探测（HTTP 只读）：{}",
+            probe_http_head(&mut stream)
+        ))
+    } else {
+        Ok("业务层探测：仅验证本地端口连通性，未发送应用层请求".into())
+    }
 }
 
 fn connect_local(addr: SocketAddr) -> std::io::Result<TcpStream> {

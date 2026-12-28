@@ -10,7 +10,7 @@ use super::{
 
 pub(crate) type CancelInstanceResult<F> = (Option<u64>, Option<F>, Option<StopSignal>);
 
-fn format_host_port(host: &str, port: u16) -> String {
+pub(crate) fn format_host_port(host: &str, port: u16) -> String {
     let trimmed = host.trim();
     let bare = trimmed
         .strip_prefix('[')
@@ -148,6 +148,15 @@ impl ActiveTunnelMeta {
             && self.jump_hop == current.jump_hop
     }
 
+    pub(crate) fn endpoints(&self) -> (String, String) {
+        let local = format_host_port(&self.local_host, self.local_port);
+        let target = self.target_summary();
+        match self.kind {
+            TunnelType::Remote => (format!("远端 B ({target})"), format!("本机 ({local})")),
+            _ => (local, target),
+        }
+    }
+
     pub(crate) fn target_summary(&self) -> String {
         match self.kind {
             TunnelType::Dynamic => "SOCKS5 动态代理".into(),
@@ -165,6 +174,9 @@ pub(crate) struct ActiveInstance {
     pub(crate) instance_id: u64,
     pub(crate) tunnel_id: String,
     pub(crate) tunnel_kind: TunnelType,
+    pub(crate) gateway_ports: bool,
+    pub(crate) target_hostname: Option<String>,
+    pub(crate) jump_hostname: Option<String>,
     pub(crate) name: String,
     pub(crate) local_listen: String,
     pub(crate) target_summary: String,
@@ -203,10 +215,19 @@ impl<F> RuntimeStore<F> {
                 alert,
             } => status(
                 "paused",
-                Some(format!(
-                    "自动重连已暂停：连续失败 {attempt} 次。\n{reason}\n请手动重试。"
-                )),
-                Some(alert.as_str().into()),
+                Some(if *attempt == 0 {
+                    format!("自动连接已暂停。{reason}\n请核对配置后手动启动。")
+                } else {
+                    format!("自动重连已暂停：连续失败 {attempt} 次。\n{reason}\n请手动重试。")
+                }),
+                Some(
+                    if *attempt == 0 {
+                        "configuration"
+                    } else {
+                        alert.as_str()
+                    }
+                    .into(),
+                ),
             ),
             RuntimePhase::Stopped(message) => status("stopped", message.clone(), None),
             RuntimePhase::Error(message) => status("error", Some(message.clone()), None),
@@ -229,6 +250,24 @@ impl<F> RuntimeStore<F> {
         if let Some(entry) = self.entries.get_mut(id) {
             entry.meta = Some(meta);
         }
+    }
+
+    pub(crate) fn set_records(
+        &mut self,
+        id: &str,
+        ticket: &super::StartTicket,
+        records: crate::trust::Records,
+    ) {
+        if self.owns_start(id, ticket)
+            && let Some(entry) = self.entries.get_mut(id)
+        {
+            entry.records = Some(records);
+        }
+    }
+
+    pub(crate) fn records(&self, id: &str) -> Option<&crate::trust::Records> {
+        self.running(id)?;
+        self.entries.get(id)?.records.as_ref()
     }
 
     pub(crate) fn meta(&self, id: &str) -> Option<&ActiveTunnelMeta> {
@@ -263,14 +302,7 @@ impl<F> RuntimeStore<F> {
                 let removed_from_config = current_tunnel.is_none();
                 let local_endpoint = format_host_port(&meta.local_host, meta.local_port);
                 let target_summary = meta.target_summary();
-                let (listen_endpoint, target_endpoint) = match meta.kind {
-                    TunnelType::Remote => (
-                        format!("远端 B ({target_summary})"),
-                        format!("本机 ({local_endpoint})"),
-                    ),
-                    TunnelType::Dynamic => (local_endpoint.clone(), "SOCKS5 动态代理".into()),
-                    TunnelType::Local => (local_endpoint.clone(), target_summary.clone()),
-                };
+                let (listen_endpoint, target_endpoint) = meta.endpoints();
                 let config_drift = if let Some(tunnel) = current_tunnel {
                     (!meta.same_route_in_config(tunnel, config)).then(|| {
                         format!(
@@ -286,6 +318,9 @@ impl<F> RuntimeStore<F> {
                     instance_id,
                     tunnel_id: id.clone(),
                     tunnel_kind: meta.kind,
+                    gateway_ports: meta.gateway_ports,
+                    target_hostname: meta.target_hop.as_ref().map(|h| h.hostname.clone()),
+                    jump_hostname: meta.jump_hop.as_ref().map(|h| h.hostname.clone()),
                     name: meta.name.clone(),
                     local_listen: local_endpoint,
                     target_summary,

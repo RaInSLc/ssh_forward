@@ -48,12 +48,48 @@ fn default_tunnel_type() -> TunnelType {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SettingsInput {
-    pub(crate) host_key_policy: HostKeyPolicy,
-    pub(crate) connect_timeout_seconds: u16,
-    pub(crate) server_alive_interval_seconds: u16,
-    pub(crate) server_alive_count_max: u16,
-    pub(crate) tcp_keep_alive: bool,
-    pub(crate) compression: bool,
+    host_key_policy: Option<HostKeyPolicy>,
+    connect_timeout_seconds: Option<u16>,
+    server_alive_interval_seconds: Option<u16>,
+    server_alive_count_max: Option<u16>,
+    tcp_keep_alive: Option<bool>,
+    compression: Option<bool>,
+}
+
+impl SettingsInput {
+    pub(crate) fn apply_to(self, settings: &mut ssh_forward_config::Settings) {
+        if let Some(value) = self.host_key_policy {
+            settings.host_key_policy = value;
+        }
+        if let Some(value) = self.connect_timeout_seconds {
+            settings.connect_timeout_seconds = value;
+        }
+        if let Some(value) = self.server_alive_interval_seconds {
+            settings.server_alive_interval_seconds = value;
+        }
+        if let Some(value) = self.server_alive_count_max {
+            settings.server_alive_count_max = value;
+        }
+        if let Some(value) = self.tcp_keep_alive {
+            settings.tcp_keep_alive = value;
+        }
+        if let Some(value) = self.compression {
+            settings.compression = value;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn timeout_patch_never_replaces_an_unedited_trust_policy() {
+    let mut settings = ssh_forward_config::Settings {
+        host_key_policy: HostKeyPolicy::Strict,
+        ..Default::default()
+    };
+    let input: SettingsInput = serde_json::from_str(r#"{"connectTimeoutSeconds":13}"#).unwrap();
+    input.apply_to(&mut settings);
+    assert_eq!(settings.connect_timeout_seconds, 13);
+    assert_eq!(settings.host_key_policy, HostKeyPolicy::Strict);
 }
 
 pub(crate) fn host_draft(input: HostInput) -> Result<HostDraft, String> {

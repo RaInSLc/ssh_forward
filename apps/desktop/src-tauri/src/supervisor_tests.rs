@@ -66,6 +66,7 @@ fn test_state() -> AppState {
             message: None,
         })),
         last_known_config: Arc::new(Mutex::new(None)),
+        preferences_path: std::path::PathBuf::new(),
         approved_auto_start: Arc::new(Mutex::new(None)),
         config_seen_on_disk: Arc::new(AtomicBool::new(false)),
         tray_ready: Arc::new(AtomicBool::new(false)),
@@ -106,4 +107,100 @@ fn tunnel(id: &str, host_id: &str, auto_start: bool, enabled: bool) -> Tunnel {
         browser_path: None,
         enabled,
     }
+}
+
+fn automatic() -> Config {
+    Config {
+        hosts: vec![host("a", true), host("b", true)],
+        tunnels: vec![tunnel("one", "b", true, true)],
+        ..Config::default()
+    }
+}
+
+#[test]
+fn dispatched_request_does_not_cross_an_epoch_or_stop_barrier() {
+    let state = test_state();
+    let config = automatic();
+    *state.approved_auto_start.lock().unwrap() = Some((1, approved_auto_start_map(&config)));
+    initialize_auto_start_from(&state, &config, 1, 1);
+    let request = state.pending_starts.lock().unwrap().pop_front().unwrap();
+    assert!(request.is_current(&state));
+    state.auto_start_epoch.store(2, Ordering::Release);
+    assert!(!request.is_current(&state));
+    let mut current = request.clone();
+    current.epoch = 2;
+    assert!(!request.same_request(&current));
+    assert!(start_by_id_verified(&state, request).is_err());
+    assert!(!state.runtime.lock().unwrap().has_active());
+    state.stop_epoch.fetch_add(1, Ordering::AcqRel);
+    assert!(!current.is_current(&state));
+    initialize_auto_start_from(&state, &config, 2, 1);
+    assert!(state.pending_starts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn reconnect_uses_manual_instance_route_even_when_auto_approval_is_stale() {
+    let state = test_state();
+    let mut config = automatic();
+    *state.approved_auto_start.lock().unwrap() = Some((1, approved_auto_start_map(&config)));
+    config.settings.connect_timeout_seconds = 19;
+    config.tunnels[0].local.port = 12340;
+    let latest = ActiveTunnelMeta::from_tunnel_in_config(&config.tunnels[0], &config);
+    let mut runtime = state.runtime.lock().unwrap();
+    let ticket = runtime.claim("one", StartSource::Manual).unwrap();
+    runtime.set_meta("one", latest.clone());
+    runtime.fail_start(
+        "one",
+        &ticket,
+        "temporary".into(),
+        true,
+        Instant::now() - Duration::from_secs(5),
+    );
+    let source = runtime.retry_source("one").unwrap();
+    drop(runtime);
+    start_due_retries(&state, 1);
+    start_due_retries(&state, 1);
+    let mut queue = state.pending_starts.lock().unwrap();
+    assert_eq!(queue.len(), 1);
+    let queued = queue.pop_front().unwrap();
+    assert_eq!(queued.source, source);
+    assert_eq!(queued.meta, latest);
+}
+
+#[test]
+fn process_restart_requires_matching_path_policy_and_both_hops() {
+    let mut state = test_state();
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("current.json");
+    state.preferences_path = dir.join("preferences.json");
+    let mut config = automatic();
+    config.hosts[0].id = uuid::Uuid::new_v4().to_string();
+    config.hosts[0].hostname = "jump.test".into();
+    config.hosts[1].id = uuid::Uuid::new_v4().to_string();
+    config.hosts[1].jump_host_id = Some(config.hosts[0].id.clone());
+    config.tunnels[0].id = uuid::Uuid::new_v4().to_string();
+    config.tunnels[0].host_id = config.hosts[1].id.clone();
+    ssh_forward_config::save(&path, &config).unwrap();
+    assert!(crate::authorization::on_launch(&state, &path, &config).is_empty());
+    let mut before = config.clone();
+    before.tunnels[0].auto_start = false;
+    crate::authorization::track_edit(&state, &path, &before, &config);
+    assert_eq!(
+        crate::authorization::on_launch(&state, &path, &config).len(),
+        1
+    );
+    assert!(crate::authorization::on_launch(&state, &dir.join("other.json"), &config).is_empty());
+    for index in [0, 1] {
+        let mut changed = config.clone();
+        changed.hosts[index].port = 98;
+        assert!(crate::authorization::on_launch(&state, &path, &changed).is_empty());
+        let mut unrelated = changed.clone();
+        unrelated.hosts.push(host("other", true));
+        crate::authorization::track_edit(&state, &path, &changed, &unrelated);
+        assert!(crate::authorization::on_launch(&state, &path, &unrelated).is_empty());
+    }
+    config.settings.host_key_policy = ssh_forward_config::HostKeyPolicy::Strict;
+    assert!(crate::authorization::on_launch(&state, &path, &config).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }

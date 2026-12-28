@@ -1,6 +1,6 @@
 use super::*;
 use ssh_forward_config::{Config, Endpoint, Tunnel, TunnelType};
-use std::time::Duration;
+use std::{sync::Mutex, time::Duration};
 
 #[derive(Debug)]
 struct FakeForward {
@@ -281,13 +281,19 @@ fn readiness_rejects_early_exit_without_real_ssh() {
     forward.running = false;
     let mut store = RuntimeStore::<FakeForward>::new();
     let ticket = started(&mut store, "id");
-    let error = wait_until_ready(&mut forward, &tunnel("id", "test"), 1, &ticket).unwrap_err();
+    let error = wait_until_ready(
+        &Mutex::new(Some(forward)),
+        &tunnel("id", "test"),
+        1,
+        &ticket,
+    )
+    .unwrap_err();
     assert!(error.contains("就绪前退出"));
 }
 
 #[test]
 fn readiness_requires_remote_forward_confirmation() {
-    let mut forward = fake();
+    let forward = fake();
     let mut store = RuntimeStore::<FakeForward>::new();
     let ticket = started(&mut store, "id");
     let mut reverse = tunnel("id", "reverse");
@@ -297,10 +303,11 @@ fn readiness_requires_remote_forward_confirmation() {
         host: "0.0.0.0".into(),
         port: 9090,
     });
-    let error = wait_until_ready(&mut forward, &reverse, 0, &ticket).unwrap_err();
+    let error = wait_until_ready(&Mutex::new(Some(forward)), &reverse, 0, &ticket).unwrap_err();
     assert!(error.contains("远端端口绑定确认"));
+    let mut forward = fake();
     forward.remote_confirmed = true;
-    wait_until_ready(&mut forward, &reverse, 1, &ticket).unwrap();
+    wait_until_ready(&Mutex::new(Some(forward)), &reverse, 1, &ticket).unwrap();
 }
 
 /// 远端绑定失败（端口被占用、GatewayPorts 被禁）时，OpenSSH 因
@@ -313,7 +320,7 @@ fn readiness_reports_remote_bind_failure_from_process_exit() {
     let ticket = started(&mut store, "id");
     let mut reverse = tunnel("id", "reverse");
     reverse.kind = TunnelType::Remote;
-    let error = wait_until_ready(&mut forward, &reverse, 1, &ticket).unwrap_err();
+    let error = wait_until_ready(&Mutex::new(Some(forward)), &reverse, 1, &ticket).unwrap_err();
     assert!(error.contains("就绪前退出"));
 }
 
@@ -371,17 +378,6 @@ fn clearing_inactive_removes_old_configuration_statuses() {
     store.set_desired("old", false);
     store.clear_inactive();
     assert!(store.status("old").is_none());
-}
-
-#[test]
-fn requeue_start_cancels_ticket_but_keeps_desired() {
-    let mut store = RuntimeStore::<FakeForward>::new();
-    let ticket = store.begin_start("id", true, true).unwrap();
-    store.requeue_start("id", &ticket);
-    assert!(ticket.cancelled());
-    assert_eq!(store.status("id").unwrap().state, "stopped");
-    // 自动来源保留 desired，下一次 begin_start 不需要再次 set_desired。
-    assert!(store.begin_start("id", false, false).is_some());
 }
 
 #[test]

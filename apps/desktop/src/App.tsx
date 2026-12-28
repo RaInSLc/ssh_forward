@@ -14,6 +14,7 @@ import { useDiagnostics } from "./hooks/useDiagnostics";
 import { useSettingsSwitch } from "./hooks/useSettingsSwitch";
 import { useUpdater } from "./hooks/useUpdater";
 import { Sidebar, WorkspaceHeader } from "./components/AppChrome";
+import { ConnectionOverview } from "./components/ConnectionOverview";
 import { BatchToolbar } from "./components/BatchToolbar";
 import { FilterBar } from "./components/FilterBar";
 import { TunnelList } from "./components/TunnelList";
@@ -33,6 +34,8 @@ const validInteger = (value: number, min: number) =>
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [overview, setOverview] = useState(false);
+  const [configUnavailable, setConfigUnavailable] = useState(false);
   const [notice, setNotice] = useState("正在加载配置...");
   const [hostForm, setHostForm] = useState<HostForm>(newHost);
   const [tunnelForm, setTunnelForm] = useState<TunnelForm>(newTunnel);
@@ -121,6 +124,7 @@ export default function App() {
         consecutiveSkippedSuccess.current = 0;
         activeConfigPathRef.current = res.path;
         setSnapshot(res);
+        setConfigUnavailable(false);
         const fresh = collectAlerts(res.statuses ?? {}, shownAlerts.current);
         setAlerts((current) => mergeAlerts(current, fresh, res.statuses ?? {}));
         if (snapshotNoticeActive.current) { setNotice("配置已同步"); snapshotNoticeActive.current = false; }
@@ -131,7 +135,7 @@ export default function App() {
           if (snapshotQueued.current && consecutiveSkippedError.current === 0) {
             consecutiveSkippedError.current += 1;
           } else { consecutiveSkippedError.current = 0;
-            snapshotNoticeActive.current = true; setNotice(String(error)); }
+            setConfigUnavailable(true); snapshotNoticeActive.current = true; setNotice(String(error)); }
         }
         return undefined;
       } finally {
@@ -205,6 +209,8 @@ export default function App() {
       snapshotQueued.current = false;
       activeConfigPathRef.current = next.path;
       setSnapshot(next);
+      setConfigUnavailable(false);
+      closeDiagnostics();
       setUsage(usageRef.current);
       shownAlerts.current.clear();
       setAlerts([]);
@@ -362,25 +368,29 @@ export default function App() {
   const toggleSelected = (id: string) => batch.setSelectedIds(batch.selectedIds.includes(id)
     ? batch.selectedIds.filter((item) => item !== id) : [...batch.selectedIds, id]);
 
-  return <main><Sidebar hosts={hosts} advancedMode={advancedMode} notice={notice} supervisor={snapshot?.supervisor}
+  const toggleTheme = () => setTheme(theme === "light" ? "dark" : "light");
+  return <main><Sidebar overview={overview} switchView={setOverview} hosts={hosts} advancedMode={advancedMode} notice={notice} supervisor={snapshot?.supervisor}
     scheduler={snapshot?.scheduler} path={snapshot?.path}
     version={appVersion} hasUpdate={Boolean(updateAvailable)} openHost={openHost} openHostTerminal={openHostTerminal}
     openSettings={() => { settingsCtl.openSettings(); setPanel("settings"); }}
     openAbout={() => setAboutOpen(true)} />
-    <section className="workspace"><WorkspaceHeader advancedMode={advancedMode} viewMode={viewMode} groupByHost={groupByHost}
+    {overview ? <ConnectionOverview key={snapshot?.configEpoch ?? snapshot?.path} snapshot={snapshot} action={action}
+      busy={batch.busy} configUnavailable={configUnavailable} diagnostics={showDiagnostics}
+      checkHealth={checkTunnelHealth} toggleTheme={toggleTheme} dark={theme === "dark"} />
+      : <section className="workspace"><WorkspaceHeader advancedMode={advancedMode} viewMode={viewMode} groupByHost={groupByHost}
       sortMode={sortMode} theme={theme} hasHosts={!!hosts.length}
       toggleAdvanced={() => { const next = !advancedMode; setAdvancedMode(next); localStorage.setItem("ssh-forward-advanced-mode", String(next)); }}
       toggleView={() => { const next = viewMode === "grid" ? "table" : "grid"; setViewMode(next); localStorage.setItem("ssh-forward-view-mode", next); }}
       toggleGroup={() => { const next = !groupByHost; setGroupByHost(next); localStorage.setItem("ssh-forward-group-by-host", String(next)); }}
       toggleSort={() => { const next: SortMode = sortMode === "frequent" ? "config" : "frequent"; if (next === "frequent") setUsage(usageRef.current); setSortMode(next); saveSortMode(next); }}
-      toggleTheme={() => setTheme(theme === "light" ? "dark" : "light")} openTunnel={() => void openTunnel()} />
+      toggleTheme={toggleTheme} openTunnel={() => void openTunnel()} />
       <p className="operation-notice" role="log" aria-live="polite">{notice}</p>
       <FilterBar tunnels={tunnels} statuses={statuses} query={searchQuery} setQuery={setSearchQuery}
         statusFilter={statusFilter} setStatusFilter={setStatusFilter} />
       <BatchToolbar tunnels={sortedTunnels} groups={hostGroups} selectedIds={batch.selectedIds} setSelectedIds={batch.setSelectedIds}
         busy={batch.busy} cancelRequested={batch.cancelRequested} progress={batch.progress} retry={batch.retry}
         result={batch.result} run={runBatch} requestCancel={batch.requestCancel} />
-      <TunnelList hosts={hosts} tunnels={tunnels} statuses={statuses} statusesById={snapshot?.statusesById} activeInstances={snapshot?.activeInstances ?? []}
+      <TunnelList configGeneration={snapshot?.configGeneration} hosts={hosts} tunnels={tunnels} statuses={statuses} statusesById={snapshot?.statusesById} activeInstances={snapshot?.activeInstances ?? []}
         groups={displayedGroups} groupByHost={groupByHost}
         collapsedGroups={collapsedGroups} viewMode={viewMode} advancedMode={advancedMode} selectedIds={batch.selectedIds}
         pinnedIds={pinnedIds} batchBusy={batch.busy} copiedId={copiedId}
@@ -389,7 +399,7 @@ export default function App() {
         toggleSelected={toggleSelected} togglePinned={togglePinned} setSelectedIds={batch.setSelectedIds}
         runGroup={runBatch} copy={copy} action={action} edit={(tunnel) => void openTunnel(tunnel)} duplicate={duplicateTunnel}
         remove={removeTunnel} diagnostics={showDiagnostics} checkHealth={checkTunnelHealth} editHost={openHost} />
-    </section>
+    </section>}
     {panel === "host" && <HostFormModal editing={hostEditing} form={hostForm} setForm={setHostForm} hosts={hosts}
       advancedMode={advancedMode} showAdvanced={showAdvancedHost} setShowAdvanced={setShowAdvancedHost}
       supportsPasswordAuth={supportsPasswordAuth} platform={platform} error={formError} close={closePanel} save={saveHost} remove={removeHost}
@@ -426,7 +436,9 @@ export default function App() {
       }} />}
     {panel === "settings" && <SettingsFormModal form={settingsCtl.settingsForm} update={settingsCtl.updateSettings}
       configPath={settingsCtl.configPath} setConfigPath={settingsCtl.setConfigPath}
-      activePath={snapshot?.path} activeGeneration={snapshot?.configGeneration} switchingConfig={settingsCtl.switchingConfig}
+      allowStartup={settingsCtl.allowStartup} setAllowStartup={settingsCtl.setAllowStartup}
+      activePath={snapshot?.path} activeEpoch={snapshot?.configEpoch} activeGeneration={snapshot?.configGeneration}
+      switchingConfig={settingsCtl.switchingConfig}
       configMessage={settingsCtl.configMessage} configBusy={settingsCtl.configBusy}
       knownHostsPath={snapshot?.knownHostsPath} validateConfig={settingsCtl.validateConfigPath}
       switchConfig={() => settingsCtl.switchConfigPath(

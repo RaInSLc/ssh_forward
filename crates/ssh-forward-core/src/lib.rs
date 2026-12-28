@@ -386,6 +386,24 @@ pub fn start_tunnel(
     name: &str,
     options: StartOptions<'_>,
 ) -> Result<OpenSshForward, CoreError> {
+    start_with(config, name, options, OpenSshForward::start)
+}
+
+/// Desktop forwards opt in to counting the existing jump proxy's SSH stream.
+pub fn start_monitored_tunnel(
+    config: &Config,
+    name: &str,
+    options: StartOptions<'_>,
+) -> Result<OpenSshForward, CoreError> {
+    start_with(config, name, options, OpenSshForward::start_monitored)
+}
+
+fn start_with(
+    config: &Config,
+    name: &str,
+    options: StartOptions<'_>,
+    start: fn(&ForwardSpec<'_>) -> Result<OpenSshForward, SshError>,
+) -> Result<OpenSshForward, CoreError> {
     let tunnel = config
         .tunnels
         .iter()
@@ -407,7 +425,7 @@ pub fn start_tunnel(
     }
     let jump_host = resolve_jump_host(config, host)?;
 
-    Ok(OpenSshForward::start(&ForwardSpec {
+    Ok(start(&ForwardSpec {
         settings: &config.settings,
         host,
         tunnel,

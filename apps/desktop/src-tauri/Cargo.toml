@@ -14,6 +14,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 base64 = "0.22"
+uuid.workspace = true
+sha2 = "0.10"
 serde.workspace = true
 serde_json.workspace = true
 ssh-forward-config = { path = "../../../crates/ssh-forward-config" }
@@ -30,6 +32,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Cryptography",
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

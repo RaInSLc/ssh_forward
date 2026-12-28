@@ -15,8 +15,8 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
     System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     },
 };
 
@@ -101,6 +101,44 @@ impl ScopedProcessJob {
                 Err(error)
             }
         }
+    }
+
+    /// Query only the process tree assigned before this forward was resumed.
+    pub(crate) fn process_ids(&self) -> io::Result<Vec<u32>> {
+        #[repr(C)]
+        struct ProcessList {
+            assigned: u32,
+            count: u32,
+            ids: [usize; 64],
+        }
+        let mut list = ProcessList {
+            assigned: 0,
+            count: 0,
+            ids: [0; 64],
+        };
+        // SAFETY: ProcessList has the JOBOBJECT_BASIC_PROCESS_ID_LIST header followed by
+        // 64 pointer-sized entries. The job and the output buffer outlive the call.
+        let result = unsafe {
+            QueryInformationJobObject(
+                self._job.0,
+                JobObjectBasicProcessIdList,
+                std::ptr::from_mut(&mut list).cast(),
+                std::mem::size_of::<ProcessList>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ids = list
+            .ids
+            .get(..list.count as usize)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        Ok(ids
+            .iter()
+            .filter_map(|id| u32::try_from(*id).ok())
+            .filter(|id| *id != 0)
+            .collect())
     }
 
     fn assign(child: &std::process::Child) -> io::Result<Self> {

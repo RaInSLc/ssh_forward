@@ -34,8 +34,13 @@ export function useDiagnostics(
     }
   };
 
-  const showDiagnostics = (name: string, id?: string) =>
-    openDiagnosticsModal(name, () => invoke<string>("get_tunnel_diagnostics", { name, ...(id ? { id } : {}) }));
+  const showDiagnostics = (name: string, id?: string, instanceId?: number, expectedGeneration?: number) =>
+    openDiagnosticsModal(name, () => invoke<string>("get_tunnel_diagnostics", {
+      name,
+      ...(id ? { id } : {}),
+      ...(instanceId !== undefined ? { instanceId } : {}),
+      ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+    }));
 
   const checkTunnelHealth = (tunnel: Tunnel, instanceId?: number) =>
     openDiagnosticsModal(tunnel.name, () =>

@@ -3,14 +3,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { hostKeyPolicyLabels } from "../../appDefaults";
 import type { AppPreferences, HostKeyPolicy, SettingsForm, SshConfigHostCandidate } from "../../types";
 import { Field, Modal } from "../Modal";
+import { StartupAuthorization } from "./StartupAuthorization";
 
 export function SettingsFormModal({ form, update, configPath, setConfigPath, knownHostsPath,
-  activePath, activeGeneration, switchingConfig = false,
+  activePath, activeGeneration, activeEpoch, switchingConfig = false, allowStartup, setAllowStartup,
   configMessage, configBusy, error, close, save, validateConfig, switchConfig, onHostsImported }: {
   form: SettingsForm; update: (patch: Partial<SettingsForm>) => void; knownHostsPath?: string;
-  activePath?: string; activeGeneration?: number; switchingConfig?: boolean;
+  activePath?: string; activeGeneration?: number; activeEpoch?: number; switchingConfig?: boolean;
   configPath: string; setConfigPath: (path: string) => void; configMessage: string;
   configBusy: boolean;
+  allowStartup: boolean; setAllowStartup: (checked: boolean) => void;
   error: string; close: () => void; save: (event: FormEvent) => void;
   validateConfig: () => Promise<void>; switchConfig: () => Promise<void>;
   onHostsImported: () => Promise<void>;
@@ -147,8 +149,15 @@ export function SettingsFormModal({ form, update, configPath, setConfigPath, kno
 
   return <Modal title="全局网络与连接保活设置" close={close}><form onSubmit={save}>
     <Field label="配置文件路径" value={configPath} set={setConfigPath} disabled={configBusy} />
-    <small className="field-hint">切换配置前必须停止所有 Tunnel；成功切换后下次启动会继续使用该路径。
-      修改路径后需点击“切换配置”；“保存全局设置”只保存下方网络参数。</small>
+    <small className="field-hint">切换前请停止所有转发。新文件默认只加载，重选当前文件只刷新并保留已有授权。下次启动沿用该路径。</small>
+    <StartupAuthorization epoch={activeEpoch} generation={activeGeneration}
+      disabled={configBusy || !activePath || configPath.trim() !== activePath}
+      resetChoice={() => setAllowStartup(false)} />
+    <label className="check switch-approval"><input type="checkbox" disabled={configBusy}
+      checked={allowStartup} onChange={(event) => setAllowStartup(event.target.checked)} />
+      预览并授权此配置自动启动转发</label>
+    <small className="field-hint">旧版配置或外部更改的链路需重新授权。勾选后点“切换配置”核对指纹策略与信任库。
+      当前文件的新授权下次启动生效。“保存全局设置”只修改下方网络参数。</small>
     <div className="form-actions"><button type="button" disabled={configBusy}
       onClick={() => void validateConfig()}>校验配置</button>
       <button type="button" disabled={configBusy} onClick={() => void switchConfig()}>切换配置</button>

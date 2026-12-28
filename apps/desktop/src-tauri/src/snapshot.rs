@@ -28,6 +28,7 @@ pub(crate) struct Snapshot {
     scheduler: supervisor::SchedulerStatus,
     stop_epoch: u64,
     config_generation: u64,
+    config_epoch: u64,
 }
 
 /// 读取当前激活路径的配置，防止既有配置文件消失时静默退化为空配置；
@@ -35,29 +36,60 @@ pub(crate) struct Snapshot {
 pub(crate) fn load_active_config_snapshot(
     state: &AppState,
 ) -> Result<(PathBuf, Config, u64, u64), String> {
-    let (path, epoch_before) = {
+    let (path, epoch_before, revision_before) = {
         let path_guard = state.config_path.lock().map_err(|_| "配置路径锁不可用")?;
         (
             path_guard.clone(),
             state.auto_start_epoch.load(Ordering::Acquire),
+            state.config_generation.load(Ordering::Acquire),
         )
     };
-    if !path.exists() && state.config_seen_on_disk.load(Ordering::Acquire) {
-        return Err(format!(
-            "配置文件已丢失或被移走：{}（请恢复原文件或切换配置路径）",
-            path.display()
-        ));
-    }
-    let config = load(&path).map_err(|error| error.to_string())?;
+    let read = read_config(state, &path);
     let path_guard = state.config_path.lock().map_err(|_| "配置路径锁不可用")?;
     if *path_guard != path || state.auto_start_epoch.load(Ordering::Acquire) != epoch_before {
         return Err("配置在读取期间已切换，放弃过期快照".into());
     }
-    let generation = record_loaded_config(state, &path, &config);
+    // A slow disk read must never roll the cache back behind a completed writer.
+    if revision_before != state.config_generation.load(Ordering::Acquire) {
+        drop(path_guard);
+        return reload_if_current(state, path, epoch_before);
+    }
+    let config = read.inspect_err(|_| revoke_unreadable(state))?;
+    let generation = record_loaded_config(state, &path, &config, false);
     Ok((path, config, generation, epoch_before))
 }
 
-fn record_loaded_config(state: &AppState, path: &std::path::Path, config: &Config) -> u64 {
+fn reload_if_current(
+    state: &AppState,
+    path: PathBuf,
+    epoch: u64,
+) -> Result<(PathBuf, Config, u64, u64), String> {
+    let current = state.config_path.lock().map_err(|_| "配置路径锁不可用")?;
+    if *current != path || state.auto_start_epoch.load(Ordering::Acquire) != epoch {
+        return Err("配置在读取期间已切换，放弃过期快照".into());
+    }
+    let (config, generation) = read_and_track_config(state, &path)?;
+    Ok((path, config, generation, epoch))
+}
+
+fn revoke_unreadable(state: &AppState) {
+    if let Ok(mut runtime) = state.runtime.lock() {
+        runtime.revoke_stale_starts(Err("配置暂不可读，已中止正在进行的握手"), 0, 0);
+    }
+}
+
+/// The caller holds the path guard across publication and cache update. Readers
+/// that overlapped the commit must retry, even if they saw a temporary file gap.
+pub(crate) fn record_saved(state: &AppState, path: &std::path::Path, config: &Config) {
+    record_loaded_config(state, path, config, true);
+}
+
+fn record_loaded_config(
+    state: &AppState,
+    path: &std::path::Path,
+    config: &Config,
+    saved: bool,
+) -> u64 {
     if path.exists() {
         state.config_seen_on_disk.store(true, Ordering::Release);
     }
@@ -70,8 +102,16 @@ fn record_loaded_config(state: &AppState, path: &std::path::Path, config: &Confi
         }
         *cached = Some(config.clone());
     }
-    if external_changed {
-        state.config_generation.fetch_add(1, Ordering::AcqRel) + 1
+    if external_changed || saved {
+        let generation = state.config_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(mut runtime) = state.runtime.lock() {
+            runtime.revoke_stale_starts(
+                Ok(config),
+                generation,
+                state.auto_start_epoch.load(Ordering::Acquire),
+            );
+        }
+        generation
     } else {
         state.config_generation.load(Ordering::Acquire)
     }
@@ -82,15 +122,19 @@ pub(crate) fn read_and_track_config(
     state: &AppState,
     path: &std::path::Path,
 ) -> Result<(Config, u64), String> {
+    let config = read_config(state, path).inspect_err(|_| revoke_unreadable(state))?;
+    let generation = record_loaded_config(state, path, &config, false);
+    Ok((config, generation))
+}
+
+fn read_config(state: &AppState, path: &std::path::Path) -> Result<Config, String> {
     if !path.exists() && state.config_seen_on_disk.load(Ordering::Acquire) {
         return Err(format!(
             "配置文件已丢失或被移走：{}（请恢复原文件或切换配置路径）",
             path.display()
         ));
     }
-    let config = load(path).map_err(|error| error.to_string())?;
-    let generation = record_loaded_config(state, path, &config);
-    Ok((config, generation))
+    load(path).map_err(|error| error.to_string())
 }
 
 pub(crate) fn load_active_config(state: &AppState) -> Result<(PathBuf, Config, u64), String> {
@@ -172,5 +216,6 @@ pub(crate) fn build_snapshot_from_loaded(
         scheduler,
         stop_epoch,
         config_generation,
+        config_epoch: state.auto_start_epoch.load(Ordering::Acquire),
     })
 }

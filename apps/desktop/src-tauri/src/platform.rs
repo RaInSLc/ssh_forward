@@ -1,6 +1,5 @@
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -8,8 +7,6 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use ssh_forward_config::{Tunnel, TunnelType};
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
 #[cfg(target_os = "macos")]
 use std::process::Command;
 use tauri::{AppHandle, Manager};
@@ -17,7 +14,6 @@ use tauri::{AppHandle, Manager};
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData},
-    Storage::FileSystem::ReplaceFileW,
     UI::Shell::ShellExecuteW,
     UI::WindowsAndMessaging::SW_SHOWNORMAL,
 };
@@ -34,6 +30,8 @@ struct Preferences {
     config_path: String,
     #[serde(default = "default_close_to_tray")]
     close_to_tray: bool,
+    #[serde(default)]
+    startup_routes: Vec<String>,
 }
 
 #[cfg(debug_assertions)]
@@ -51,7 +49,7 @@ fn fallback_config_path(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("无法定位应用配置目录：{error}"))
 }
 
-fn preferences_path(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn preferences_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_config_dir()
         .map(|path| path.join("preferences.json"))
@@ -64,29 +62,39 @@ fn read_preferences_file(app: &AppHandle) -> Option<Preferences> {
     serde_json::from_str::<Preferences>(&content).ok()
 }
 
-fn write_preferences_file(app: &AppHandle, value: &Preferences) -> Result<(), String> {
-    let preferences = preferences_path(app)?;
-    let parent = preferences.parent().ok_or("应用偏好路径缺少父目录")?;
-    fs::create_dir_all(parent).map_err(|error| format!("无法创建应用配置目录：{error}"))?;
-    let content =
-        serde_json::to_vec_pretty(value).map_err(|error| format!("无法序列化应用偏好：{error}"))?;
-    let temporary = preferences.with_extension(format!("json.{}.tmp", std::process::id()));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary)
-            .map_err(|error| format!("无法创建应用偏好临时文件：{error}"))?;
-        file.write_all(&content)
-            .and_then(|_| file.sync_all())
-            .map_err(|error| format!("无法写入应用偏好：{error}"))?;
-        replace_preferences(&temporary, &preferences)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
+fn update_preferences(path: &Path, change: impl FnOnce(&mut Preferences)) -> Result<(), String> {
+    use ssh_forward_config::{ConfigLock, SaveCondition, write_with_condition};
+    let _lock = ConfigLock::acquire(path).map_err(|error| error.to_string())?;
+    let bytes = match fs::read(path) {
+        Ok(data) => Some(data),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("读取应用偏好失败（{error}）")),
+    };
+    let mut prefs: Preferences = serde_json::from_slice(bytes.as_deref().unwrap_or(b"{}"))
+        .map_err(|error| format!("读取应用偏好失败（{error}）"))?;
+    change(&mut prefs);
+    let contents = serde_json::to_vec_pretty(&prefs).map_err(|error| error.to_string())?;
+    let condition = bytes
+        .as_deref()
+        .map_or(SaveCondition::MustNotExist, SaveCondition::MustMatchBytes);
+    write_with_condition(path, &contents, condition).map_err(|error| error.to_string())
+}
+
+pub(crate) fn read_startup_routes(path: &Path) -> Result<Vec<String>, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<Preferences>(&bytes)
+            .map(|prefs| prefs.startup_routes)
+            .map_err(|_| "无法解析自启授权记录".to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err("无法读取自启授权记录".to_owned()),
     }
-    result
+}
+
+pub(crate) fn update_startup_routes(
+    path: &Path,
+    update: impl FnOnce(&mut Vec<String>),
+) -> Result<(), String> {
+    update_preferences(path, |prefs| update(&mut prefs.startup_routes))
 }
 
 pub(crate) fn verify_local_port_ownership(
@@ -95,33 +103,12 @@ pub(crate) fn verify_local_port_ownership(
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let required: Vec<_> = targets.iter().copied().filter(port_in_use).collect();
         if required.is_empty() {
-            return Ok(());
+            return Err("无法确认本地监听，端口已释放".into());
         }
-        let need_v4 = required.iter().any(|addr| addr.is_ipv4());
-        let need_v6 = required.iter().any(|addr| addr.is_ipv6());
-        let mut merged = String::new();
-        let mut v4_ok = false;
-        let mut v6_ok = false;
-        for (proto, flag) in [("TCP", &mut v4_ok), ("TCPv6", &mut v6_ok)] {
-            if let Ok(output) = std::process::Command::new("netstat")
-                .args(["-ano", "-p", proto])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                && output.status.success()
-            {
-                *flag = true;
-                merged.push_str(&String::from_utf8_lossy(&output.stdout));
-                merged.push('\n');
-            }
-        }
-        if (need_v4 && !v4_ok) || (need_v6 && !v6_ok) {
-            return Err("无法验证本地端口监听归属：系统端口表查询不完整".into());
-        }
-        check_netstat_ownership(&merged, &required, owner_pid)
+        let listeners = crate::tcp::listeners(&required)?;
+        check_listener_ownership(&listeners, &required, owner_pid)
     }
     #[cfg(not(windows))]
     {
@@ -136,7 +123,7 @@ fn port_in_use(addr: &std::net::SocketAddr) -> bool {
 }
 
 #[cfg(any(windows, test))]
-fn netstat_matches(target: std::net::SocketAddr, listen: std::net::SocketAddr) -> bool {
+fn listener_matches(target: std::net::SocketAddr, listen: std::net::SocketAddr) -> bool {
     if target.port() != listen.port() || target.is_ipv4() != listen.is_ipv4() {
         return false;
     }
@@ -148,30 +135,16 @@ fn netstat_matches(target: std::net::SocketAddr, listen: std::net::SocketAddr) -
 }
 
 #[cfg(any(windows, test))]
-fn check_netstat_ownership(
-    output: &str,
+fn check_listener_ownership(
+    listeners: &[(std::net::SocketAddr, u32)],
     targets: &[std::net::SocketAddr],
     owner_pid: u32,
 ) -> Result<(), String> {
-    let mut listeners = Vec::new();
-    for line in output.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 5
-            || !cols[0].eq_ignore_ascii_case("TCP")
-            || !cols[3].eq_ignore_ascii_case("LISTENING")
-        {
-            continue;
-        }
-        if let (Ok(addr), Ok(pid)) = (cols[1].parse(), cols[4].parse::<u32>()) {
-            listeners.push((addr, pid));
-        }
-    }
     if let Some((listen, pid)) = listeners.iter().find(|(listen, pid)| {
-        *pid != 0
-            && *pid != owner_pid
+        *pid != owner_pid
             && targets
                 .iter()
-                .any(|target| netstat_matches(*target, *listen))
+                .any(|target| listener_matches(*target, *listen))
     }) {
         return Err(format!(
             "本地端口 {listen} 已被其他进程 (PID {pid}) 占用或启用了地址复用"
@@ -180,7 +153,7 @@ fn check_netstat_ownership(
     for target in targets {
         let owned = listeners
             .iter()
-            .any(|(listen, pid)| *pid == owner_pid && netstat_matches(*target, *listen));
+            .any(|(listen, pid)| *pid == owner_pid && listener_matches(*target, *listen));
         if !owned {
             return Err(format!(
                 "未在系统监听表中确认当前 SSH 进程端口归属：{target}"
@@ -203,15 +176,17 @@ pub(crate) fn default_config_path(app: &AppHandle) -> Result<PathBuf, String> {
     stored.map_or_else(|| fallback_config_path(app), Ok)
 }
 
-pub(crate) fn save_config_path(app: &AppHandle, path: &Path) -> Result<(), String> {
-    let close_to_tray = read_close_to_tray(app);
-    write_preferences_file(
-        app,
-        &Preferences {
-            config_path: path.display().to_string(),
-            close_to_tray,
-        },
-    )
+pub(crate) fn save_config_path(
+    preferences: &Path,
+    path: &Path,
+    routes: Option<Vec<String>>,
+) -> Result<(), String> {
+    update_preferences(preferences, |prefs| {
+        prefs.config_path = path.display().to_string();
+        if let Some(routes) = routes {
+            prefs.startup_routes = routes;
+        }
+    })
 }
 
 pub(crate) fn read_close_to_tray(app: &AppHandle) -> bool {
@@ -221,53 +196,9 @@ pub(crate) fn read_close_to_tray(app: &AppHandle) -> bool {
 }
 
 pub(crate) fn save_close_to_tray(app: &AppHandle, close_to_tray: bool) -> Result<(), String> {
-    let config_path = read_preferences_file(app)
-        .map(|prefs| prefs.config_path)
-        .unwrap_or_default();
-    write_preferences_file(
-        app,
-        &Preferences {
-            config_path,
-            close_to_tray,
-        },
-    )
-}
-
-#[cfg(windows)]
-fn replace_preferences(temporary: &Path, preferences: &Path) -> Result<(), String> {
-    if !preferences.exists() {
-        return fs::rename(temporary, preferences)
-            .map_err(|error| format!("无法保存应用偏好：{error}"));
-    }
-    let wide = |path: &Path| {
-        path.as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>()
-    };
-    let replaced = unsafe {
-        ReplaceFileW(
-            wide(preferences).as_ptr(),
-            wide(temporary).as_ptr(),
-            std::ptr::null(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    if replaced == 0 {
-        Err(format!(
-            "无法原子替换应用偏好：{}",
-            std::io::Error::last_os_error()
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(windows))]
-fn replace_preferences(temporary: &Path, preferences: &Path) -> Result<(), String> {
-    fs::rename(temporary, preferences).map_err(|error| format!("无法保存应用偏好：{error}"))
+    update_preferences(&preferences_path(app)?, |prefs| {
+        prefs.close_to_tray = close_to_tray
+    })
 }
 
 pub(crate) fn platform_name() -> &'static str {

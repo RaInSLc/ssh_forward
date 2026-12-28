@@ -1,7 +1,16 @@
 import { useRef, useState, type FormEvent, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { newSettings, settingsFromSnapshot } from "../appDefaults";
+import { hostKeyPolicyLabels, newSettings, settingsFromSnapshot } from "../appDefaults";
 import type { Action, SettingsForm, Snapshot } from "../types";
+
+type SwitchPreview = {
+  approval: string;
+  sameFile: boolean;
+  knownHostsPath: string;
+  sharedTrust: boolean;
+  hostKeyPolicy: SettingsForm["hostKeyPolicy"];
+  routes: string[];
+};
 
 const validInteger = (value: number, min: number) =>
   Number.isInteger(value) && value >= min && value <= 65535;
@@ -28,6 +37,7 @@ export function useSettingsSwitch({
   const [configMessage, setConfigMessage] = useState("");
   const [validatingConfig, setValidatingConfig] = useState(false);
   const [switchingConfig, setSwitchingConfig] = useState(false);
+  const [allowStartup, setAllowStartup] = useState(false);
 
   const settingsDirty = useRef(false);
   const settingsInstanceRef = useRef(0);
@@ -38,6 +48,7 @@ export function useSettingsSwitch({
   const configRequestId = useRef(0);
 
   const openSettings = () => {
+    setAllowStartup(false);
     settingsDirty.current = false;
     dirtyFieldsRef.current.clear();
     settingsInstanceRef.current += 1;
@@ -116,7 +127,7 @@ export function useSettingsSwitch({
     ) {
       return;
     }
-    const input = {
+    const values = {
       hostKeyPolicy: settingsForm.hostKeyPolicy,
       connectTimeoutSeconds: Number(settingsForm.connectTimeoutSeconds),
       serverAliveIntervalSeconds: Number(settingsForm.serverAliveIntervalSeconds),
@@ -124,6 +135,9 @@ export function useSettingsSwitch({
       tcpKeepAlive: settingsForm.tcpKeepAlive,
       compression: settingsForm.compression,
     };
+    const input = Object.fromEntries(
+      Array.from(dirtyFieldsRef.current, (key) => [key, values[key]]),
+    );
     const error = await action("save_settings", {
       input,
       expectedPath: base.path,
@@ -155,11 +169,34 @@ export function useSettingsSwitch({
 
   const switchConfigPath = async (beforeSwitch: () => void, onSwitchError: () => void) => {
     const switchId = ++switchRequestIdRef.current;
+    const panelId = settingsInstanceRef.current;
     beforeSwitch();
     switchingConfigRef.current = true;
     setSwitchingConfig(true);
     try {
-      const next = await invoke<Snapshot>("set_config_path", { path: configPath });
+      let preview: SwitchPreview | undefined;
+      if (allowStartup) {
+        preview = await invoke<SwitchPreview>("preview_config_switch", { path: configPath });
+        if (switchId !== switchRequestIdRef.current || panelId !== settingsInstanceRef.current) return;
+        const scope = preview.sameFile
+          ? "当前文件只刷新，本次不会恢复已停止的转发。下次启动时生效。"
+          : "确认后立即按以下配置连接，下次启动时也会连接。";
+        const confirmed = window.confirm([
+          `允许 ${preview.routes.length} 条转发自动启动？`,
+          scope,
+          `指纹策略 · ${hostKeyPolicyLabels[preview.hostKeyPolicy]}`,
+          `信任库 · ${preview.knownHostsPath}`,
+          preview.sharedTrust ? "与当前配置共用信任记录" : "与当前配置使用不同信任库",
+          ...preview.routes,
+        ].join("\n"));
+        if (!confirmed) {
+          setConfigMessage("已取消授权，当前配置未切换");
+          return;
+        }
+      }
+      const next = await invoke<Snapshot>("set_config_path", {
+        path: configPath, ...(preview ? { approval: preview.approval } : {}),
+      });
       if (switchId !== switchRequestIdRef.current) return;
       settingsBaseRef.current = { path: next.path, generation: next.configGeneration };
       settingsSnapshotRef.current = settingsFromSnapshot(next.config.settings);
@@ -169,7 +206,11 @@ export function useSettingsSwitch({
       setConfigPath(next.path);
       onSwitchedSnapshot(next);
       onFormError("");
-      setConfigMessage("配置已切换并设为下次启动默认路径");
+      setAllowStartup(false);
+      setConfigMessage(preview?.sameFile
+        ? "已更新下次启动的授权，本次未重新启动任何转发"
+        : preview ? "配置已切换，已授权确认过的转发自动启动"
+        : "配置已切换并设为下次启动默认路径");
     } catch (error) {
       if (switchId === switchRequestIdRef.current) {
         setConfigMessage(`切换配置失败：${String(error)}`);
@@ -200,7 +241,10 @@ export function useSettingsSwitch({
   return {
     settingsForm,
     configPath,
+    allowStartup,
+    setAllowStartup,
     setConfigPath: (path: string) => {
+      setAllowStartup(false);
       configRequestId.current += 1;
       setConfigPath(path);
       setConfigMessage("");

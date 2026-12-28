@@ -14,6 +14,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22"
+uuid.workspace = true
 # Win32_Security 门控 CreateJobObjectW（作业对象创建时的 SECURITY_ATTRIBUTES 参数），
 # Win32_System_Threading 门控 JOBOBJECT_EXTENDED_LIMIT_INFORMATION（限制信息结构体）。
 # 二者此前依赖工作区其它 crate 的 feature 合并才可见，单独构建本 crate 会报 E0432，
@@ -24,5 +25,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Cryptography",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
+    "Win32_System_Memory",
+    "Win32_Networking_WinSock",
+    "Win32_System_SystemInformation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
     "Win32_System_Diagnostics_ToolHelp",
 ] }

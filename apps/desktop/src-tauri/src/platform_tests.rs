@@ -1,4 +1,4 @@
-use super::{check_netstat_ownership, ensure_openable_url, local_browser_url};
+use super::{check_listener_ownership, ensure_openable_url, local_browser_url};
 use ssh_forward_config::{Endpoint, Tunnel, TunnelType};
 
 fn tunnel(host: &str) -> Tunnel {
@@ -86,44 +86,37 @@ fn browser_url_rejects_unsupported_access_scheme_and_non_local_tunnels() {
 }
 
 #[test]
-fn netstat_ownership_checks_conflicts_and_owner_records() {
-    let v4: Vec<std::net::SocketAddr> = vec!["127.0.0.1:8080".parse().unwrap()];
-    let v6: Vec<std::net::SocketAddr> = vec!["[::1]:8080".parse().unwrap()];
-    let all = [v4[0], v6[0]];
-    let sample = "\
-  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       4321
-  TCP    [::1]:8080             [::]:0                 LISTENING       1234
-";
+fn listener_ownership_checks_conflicts_and_owner_records() {
+    use std::net::SocketAddr;
+    let v4: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+    let v6: SocketAddr = "[::1]:8080".parse().unwrap();
+    let any: SocketAddr = "0.0.0.0:8080".parse().unwrap();
+    let all = [v4, v6];
+    let sample = [(v4, 4321), (v6, 1234)];
     assert!(
-        check_netstat_ownership(sample, &all, 1234)
+        check_listener_ownership(&sample, &all, 1234)
             .unwrap_err()
             .contains("4321")
     );
-    assert!(check_netstat_ownership(sample, &all, 4321).is_err());
-    let reuse = "  TCP [::1]:8080 [::]:0 LISTENING 1234\n  TCP [::1]:8080 [::]:0 LISTENING 4321\n";
+    assert!(check_listener_ownership(&sample, &all, 4321).is_err());
+    let reused = [(v6, 1234), (v6, 4321)];
     assert!(
-        check_netstat_ownership(reuse, &v6, 1234)
+        check_listener_ownership(&reused, &[v6], 1234)
             .unwrap_err()
             .contains("4321")
     );
-    let missing = "  TCP 0.0.0.0:9090 0.0.0.0:0 LISTENING 1234\n";
+    let missing = [("0.0.0.0:9090".parse().unwrap(), 1234)];
     assert!(
-        check_netstat_ownership(missing, &v4, 1234)
+        check_listener_ownership(&missing, &[v4], 1234)
             .unwrap_err()
             .contains("未在系统监听表中确认")
     );
-    let merged = "\
-  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       1234
-  TCP    [::1]:8080             [::]:0                 LISTENING       1234
-";
-    assert!(check_netstat_ownership(merged, &all, 1234).is_ok());
-    let wildcard = "  TCP 0.0.0.0:8080 0.0.0.0:0 LISTENING 1234\n";
-    assert!(check_netstat_ownership(wildcard, &v4, 1234).is_ok());
-    // 不允许 IPv4 通配监听跨地址族满足 IPv6 目标，也不允许具体回环反向满足通配目标。
-    assert!(check_netstat_ownership(wildcard, &v6, 1234).is_err());
-    let any_v4: Vec<std::net::SocketAddr> = vec!["0.0.0.0:8080".parse().unwrap()];
-    let loopback_only = "  TCP 127.0.0.1:8080 0.0.0.0:0 LISTENING 1234\n";
-    assert!(check_netstat_ownership(loopback_only, &any_v4, 1234).is_err());
+    assert!(check_listener_ownership(&[(v4, 1234), (v6, 1234)], &all, 1234).is_ok());
+    let wildcard = [(any, 1234)];
+    assert!(check_listener_ownership(&wildcard, &[v4], 1234).is_ok());
+    assert!(check_listener_ownership(&wildcard, &[v6], 1234).is_err());
+    assert!(check_listener_ownership(&[(v4, 1234)], &[any], 1234).is_err());
+    assert!(check_listener_ownership(&[(v4, 1234), (any, 0)], &[v4], 1234).is_err());
 }
 
 #[cfg(windows)]

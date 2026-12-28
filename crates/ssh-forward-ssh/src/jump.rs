@@ -8,7 +8,7 @@ use ssh_forward_config::Host;
 
 use crate::{ConnectionSpec, SshError, connection};
 
-const PROXY_FLAG: &str = "--ssh-forward-internal-proxy";
+pub(crate) const PROXY_FLAG: &str = "--ssh-forward-internal-proxy";
 const PROXY_ARGS: &str = "SSH_FORWARD_PROXY_ARGS";
 const PROXY_CREDENTIAL: &str = "SSH_FORWARD_PROXY_CREDENTIAL";
 
@@ -50,7 +50,7 @@ pub(crate) fn configure(
     ))
 }
 
-fn quote_executable(path: &Path) -> String {
+pub(crate) fn quote_executable(path: &Path) -> String {
     // OpenSSH expands percent tokens before executing its proxy command.
     let path = path.to_string_lossy().replace('%', "%%");
     #[cfg(windows)]
@@ -60,6 +60,10 @@ fn quote_executable(path: &Path) -> String {
 }
 
 pub(crate) fn clear_environment(command: &mut Command) {
+    #[cfg(windows)]
+    command
+        .env_remove(crate::jump_meter::ENV)
+        .env_remove(crate::jump_meter::DIRECT);
     command.env_remove(PROXY_ARGS);
     command.env_remove(PROXY_CREDENTIAL);
 }
@@ -74,13 +78,17 @@ pub(crate) fn dispatch() {
     match run_proxy() {
         Ok(status) => std::process::exit(status),
         Err(error) => {
-            eprintln!("SSH jump proxy: {error}");
+            eprintln!("SSH transport: {error}");
             std::process::exit(255);
         }
     }
 }
 
 fn run_proxy() -> io::Result<i32> {
+    #[cfg(windows)]
+    if let Some(destination) = env::var_os(crate::jump_meter::DIRECT) {
+        return crate::jump_meter::run_direct(destination);
+    }
     let data = env::var(PROXY_ARGS).map_err(io::Error::other)?;
     let arguments: Vec<String> = serde_json::from_str(&data)?;
     let mut command = Command::new("ssh");
@@ -102,6 +110,9 @@ fn run_proxy() -> io::Result<i32> {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
         command.creation_flags(CREATE_NO_WINDOW);
+        if let Some(meter) = crate::jump_meter::Meter::from_environment() {
+            return meter.run(&mut command);
+        }
         Ok(command.status()?.code().unwrap_or(255))
     }
     #[cfg(not(any(unix, windows)))]

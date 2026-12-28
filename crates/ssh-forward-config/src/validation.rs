@@ -20,6 +20,14 @@ pub enum ConfigError {
     Lock { path: PathBuf, source: io::Error },
     #[error("cannot write configuration {path}: {source}")]
     Write { path: PathBuf, source: io::Error },
+    #[error(
+        "提交时发生冲突或无法核对原件。目标文件可能已更新，请先核对 {path} 和保留的恢复文件 {recovery}，请勿直接重试。{reason}"
+    )]
+    Recovery {
+        path: PathBuf,
+        recovery: PathBuf,
+        reason: String,
+    },
     #[error("cannot replace configuration {temporary_path} with {path}: {source}")]
     Replace {
         temporary_path: PathBuf,

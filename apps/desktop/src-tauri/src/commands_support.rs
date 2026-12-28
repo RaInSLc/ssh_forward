@@ -36,6 +36,7 @@ pub(crate) fn with_locked_config<T>(
     if expected_generation.is_some_and(|expected| expected != generation) {
         return Err("配置已变更，请刷新后重试".into());
     }
+    let original = config.clone();
     let value = mutate(&path, &mut config)?;
     let current_bytes = match std::fs::read(&path) {
         Ok(bytes) => Some(bytes),
@@ -49,17 +50,12 @@ pub(crate) fn with_locked_config<T>(
         Some(bytes) => ssh_forward_config::SaveCondition::MustMatchBytes(bytes),
         None => ssh_forward_config::SaveCondition::MustNotExist,
     };
+    let _path_guard = state.config_path.lock().map_err(|_| "配置路径锁不可用")?;
     ssh_forward_config::save_with_condition(&path, &config, condition)
         .map_err(|error| error.to_string())?;
-    state
-        .config_seen_on_disk
-        .store(true, std::sync::atomic::Ordering::Release);
-    if let Ok(mut cached) = state.last_known_config.lock() {
-        *cached = Some(config);
-    }
-    state
-        .config_generation
-        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    crate::snapshot::record_saved(state, &path, &config);
+    drop(_path_guard);
+    crate::authorization::track_edit(state, &path, &original, &config);
     Ok(value)
 }
 

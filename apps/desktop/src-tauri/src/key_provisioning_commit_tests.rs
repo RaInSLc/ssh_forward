@@ -59,6 +59,7 @@ impl Fixture {
                 message: None,
             })),
             last_known_config: Arc::new(Mutex::new(None)),
+            preferences_path: std::path::PathBuf::new(),
             approved_auto_start: Arc::new(Mutex::new(None)),
             config_seen_on_disk: Arc::new(AtomicBool::new(false)),
             tray_ready: Arc::new(AtomicBool::new(false)),

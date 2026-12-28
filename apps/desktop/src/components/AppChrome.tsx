@@ -1,8 +1,9 @@
 import type { Host, Theme, ViewMode } from "../types";
 import type { SortMode } from "../tunnelUsage";
 
-export function Sidebar({ hosts, advancedMode, supervisor, scheduler, path, version, hasUpdate,
+export function Sidebar({ hosts, overview, switchView, advancedMode, supervisor, scheduler, path, version, hasUpdate,
   openHost, openHostTerminal, openSettings, openAbout }: {
+  overview: boolean; switchView: (value: boolean) => void;
   hosts: Host[]; advancedMode: boolean; notice: string; path?: string; version: string; hasUpdate?: boolean;
   supervisor?: { state: "running" | "stopped" | "failed"; message?: string };
   scheduler?: { active: number; pending: number; limit: number };
@@ -13,6 +14,16 @@ export function Sidebar({ hosts, advancedMode, supervisor, scheduler, path, vers
     <div className="brand"><span>SF</span><div><strong>SSH Forward</strong>
       <small>{advancedMode ? "专业进阶版 (已开启高级设置)" : "本地端口转发客户端"}</small>
     </div></div>
+    <nav className="sf-nav" aria-label="工作区">
+      <button aria-current={!overview ? "page" : undefined} onClick={() => switchView(false)}>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14m-4-4 4 4-4 4m4 4H3m4-4-4 4 4 4" /></svg>
+        转发控制台
+      </button>
+      <button aria-current={overview ? "page" : undefined} onClick={() => switchView(true)}>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 11h4l2-7 4 12 2-7 1 2h3" /></svg>
+        连接总览
+      </button>
+    </nav>
     <div className="sidebar-section-header"><p className="eyebrow">HOSTS / 服务器列表</p>
       <button className="icon-btn" aria-label="添加服务器" title="添加服务器" onClick={() => openHost()}>+</button>
     </div>
@@ -29,7 +40,9 @@ export function Sidebar({ hosts, advancedMode, supervisor, scheduler, path, vers
     {!hosts.length && <div className="empty-sidebar">点击下方按钮添加首个 SSH 服务器</div>}</div>
     <button className="outline add-host-btn" onClick={() => openHost()}>+ 添加服务器</button>
     <button className="settings-link-btn" onClick={openSettings}>全局网络与保活设置</button>
-    <footer>{supervisor && supervisor.state !== "running" &&
+    <footer>{supervisor?.state === "running" && supervisor.message &&
+      <span className="supervisor-warning">{supervisor.message}</span>}
+      {supervisor && supervisor.state !== "running" &&
       <span className="supervisor-warning">自动重连服务：{supervisor.state === "failed" ? `异常${supervisor.message ? `：${supervisor.message}` : ""}` : "已停止"}</span>}
       {scheduler && (scheduler.active > 0 || scheduler.pending > 0) &&
         <span>自动任务：活跃 {scheduler.active}/{scheduler.limit} · 等待 {scheduler.pending}</span>}

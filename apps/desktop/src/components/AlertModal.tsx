@@ -11,6 +11,10 @@ const ALERT_META: Record<AlertKind, { title: string; hint: string }> = {
     title: "SSH 无法连接",
     hint: "无法建立 SSH 连接。请检查网络是否可达、服务器地址与端口、用户名与密码/密钥是否正确、Host Key 是否变更，以及 SSH Agent 是否在运行。",
   },
+  configuration: {
+    title: "请核对连接授权",
+    hint: "配置或自动连接权限发生了变化。可手动启动，或到全局网络与保活设置中勾选“预览并授权”，再点击“切换配置”。",
+  },
   networkError: {
     title: "网络异常",
     hint: "连接过程中出现网络错误。通常是本地或对端网络波动导致，程序会自动重试；若持续失败请检查网络连接。",

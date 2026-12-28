@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod authorization;
 mod autostart;
 mod commands;
 mod commands_support;
@@ -9,14 +10,17 @@ mod inputs;
 mod key_provisioning;
 mod key_provisioning_process;
 mod orchestration;
+mod overview;
 mod platform;
 mod retry;
 mod runtime;
 mod runtime_support;
 mod snapshot;
 mod supervisor;
+mod tcp;
 mod terminal;
 mod tray;
+mod trust;
 
 use std::{
     collections::VecDeque,
@@ -45,6 +49,8 @@ fn main() {
                 default_path.exists() || platform::has_saved_config_path(app.handle());
             let state = AppState {
                 config_path: Arc::new(Mutex::new(default_path)),
+                preferences_path: platform::preferences_path(app.handle())
+                    .map_err(std::io::Error::other)?,
                 config_operation: Arc::new(Mutex::new(())),
                 runtime: Arc::new(Mutex::new(runtime::RuntimeStore::new())),
                 shutdown: Arc::new(AtomicBool::new(false)),
@@ -106,7 +112,11 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
+            overview::get_connection_overview,
             commands::get_available_port,
+            authorization::preview_config_switch,
+            authorization::get_startup_authorization,
+            authorization::revoke_startup_authorization,
             commands::set_config_path,
             commands::validate_config,
             commands::save_settings,

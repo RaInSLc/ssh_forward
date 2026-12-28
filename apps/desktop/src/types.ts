@@ -53,7 +53,7 @@ export type Settings = {
   compression: boolean;
 };
 
-export type AlertKind = "remoteServiceDown" | "sshUnreachable" | "networkError";
+export type AlertKind = "remoteServiceDown" | "sshUnreachable" | "networkError" | "configuration";
 
 export type Status = {
   state: TunnelState;
@@ -81,6 +81,9 @@ export type ActiveInstance = {
   instanceId: number;
   tunnelId: string;
   tunnelKind?: TunnelType;
+  gatewayPorts?: boolean;
+  targetHostname?: string;
+  jumpHostname?: string;
   name: string;
   localListen: string;
   targetSummary: string;
@@ -99,6 +102,7 @@ export type Snapshot = {
   knownHostsPath?: string;
   stopEpoch?: number;
   configGeneration?: number;
+  configEpoch?: number;
   supervisor: { state: "running" | "stopped" | "failed"; message?: string };
   scheduler?: { active: number; pending: number; limit: number };
   config: { settings: Settings; hosts: Host[]; tunnels: Tunnel[] };

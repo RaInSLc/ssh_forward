@@ -7,7 +7,7 @@ use std::{
 use ssh_forward_config::Config;
 
 use crate::{
-    orchestration::{StartSource, start_by_id_verified},
+    orchestration::{PendingStart, StartSource, start_by_id_verified},
     runtime::{ActiveTunnelMeta, AppState, ForwardControl, describe_exit},
 };
 
@@ -174,7 +174,19 @@ pub(crate) fn approved_auto_start_map(
 }
 
 fn initialize_auto_start_from(state: &AppState, config: &Config, generation: u64, epoch: u64) {
+    let Ok(_op) = state.config_operation.lock() else {
+        return;
+    };
+    if epoch != state.auto_start_epoch.load(Ordering::Acquire)
+        || state.auto_start_cancelled_epoch.load(Ordering::Acquire) == epoch
+        || state.shutdown.load(Ordering::Acquire)
+    {
+        return;
+    }
     let stop_epoch = state.stop_epoch.load(Ordering::Acquire);
+    let Ok(path) = state.config_path.lock().map(|p| p.clone()) else {
+        return;
+    };
     let entries: Vec<(String, ActiveTunnelMeta)> = {
         let mut guard = state
             .approved_auto_start
@@ -183,27 +195,39 @@ fn initialize_auto_start_from(state: &AppState, config: &Config, generation: u64
         let map = match guard.as_ref() {
             Some((approved_epoch, map)) if *approved_epoch == epoch => map.clone(),
             _ => {
-                let map = approved_auto_start_map(config);
+                let map = crate::authorization::on_launch(state, &path, config);
                 *guard = Some((epoch, map.clone()));
                 map
             }
         };
         map.into_iter().collect()
     };
-    if let Ok(mut runtime) = state.runtime.lock() {
-        for (id, _) in &entries {
-            runtime.set_desired(id, true);
+    let Ok(mut runtime) = state.runtime.lock() else {
+        return;
+    };
+    for id in auto_start_ids(config) {
+        if !entries.iter().any(|(key, _)| key == &id) && runtime.reserve_auto(&id) {
+            runtime.reject_pending(
+                &id,
+                StartSource::AutoStart,
+                "此配置未授权自启或链路有变更。可在全局设置中核对后授权。".into(),
+            );
         }
     }
     for (id, meta) in entries {
-        enqueue_start(
-            state,
-            id,
-            StartSource::AutoStart,
-            generation,
-            stop_epoch,
-            Some(meta),
-        );
+        if runtime.reserve_auto(&id) {
+            enqueue_start(
+                state,
+                PendingStart {
+                    id,
+                    source: StartSource::AutoStart,
+                    generation,
+                    epoch,
+                    stop_epoch,
+                    meta,
+                },
+            );
+        }
     }
 }
 
@@ -283,89 +307,42 @@ fn probe_running(state: &AppState, config: Option<&Config>) {
 }
 
 fn start_due_retries(state: &AppState, generation: u64) {
-    let Ok((config, current_generation, _)) = current_config(state) else {
+    let Ok(runtime) = state.runtime.lock() else {
         return;
     };
-    if current_generation != generation {
+    if generation != state.config_generation.load(Ordering::Acquire) {
         return;
     }
-    let ids = state
-        .runtime
-        .lock()
-        .map(|runtime| runtime.due_retries(Instant::now()))
-        .unwrap_or_default();
-    for id in ids {
-        let eligible = config
-            .tunnels
-            .iter()
-            .find(|tunnel| tunnel.id == id)
-            .filter(|tunnel| tunnel.enabled && tunnel.auto_reconnect)
-            .is_some_and(|tunnel| {
-                config
-                    .hosts
-                    .iter()
-                    .any(|host| host.id == tunnel.host_id && host.enabled)
-            });
-        if eligible {
-            let stop_epoch = state.stop_epoch.load(Ordering::Acquire);
-            enqueue_start(
-                state,
-                id,
-                StartSource::Reconnect,
-                generation,
-                stop_epoch,
-                None,
-            );
-        } else if let Ok(mut runtime) = state.runtime.lock() {
-            runtime.set_desired(&id, false);
-        }
-    }
-}
-
-pub(crate) fn requeue_for_current_generation(
-    state: &AppState,
-    id: String,
-    source: StartSource,
-    expected_meta: Option<ActiveTunnelMeta>,
-) {
-    let generation = state.config_generation.load(Ordering::Acquire);
+    let epoch = state.auto_start_epoch.load(Ordering::Acquire);
     let stop_epoch = state.stop_epoch.load(Ordering::Acquire);
-    let meta = expected_meta.or_else(|| approved_meta_for(state, &id));
-    if source == StartSource::AutoStart && meta.is_none() {
-        return;
+    for id in runtime.due_retries(Instant::now()) {
+        let Some(source) = runtime.retry_source(&id) else {
+            continue;
+        };
+        let Some(meta) = runtime.meta(&id).cloned() else {
+            continue;
+        };
+        enqueue_start(
+            state,
+            PendingStart {
+                id,
+                source,
+                generation,
+                epoch,
+                stop_epoch,
+                meta,
+            },
+        );
     }
-    enqueue_start(state, id, source, generation, stop_epoch, meta);
 }
 
-fn approved_meta_for(state: &AppState, id: &str) -> Option<ActiveTunnelMeta> {
-    let current_epoch = state.auto_start_epoch.load(Ordering::Acquire);
-    state.approved_auto_start.lock().ok().and_then(|guard| {
-        guard
-            .as_ref()
-            .filter(|(epoch, _)| *epoch == current_epoch)
-            .and_then(|(_, map)| map.get(id).cloned())
-    })
-}
-
-fn enqueue_start(
-    state: &AppState,
-    id: String,
-    source: StartSource,
-    generation: u64,
-    stop_epoch: u64,
-    expected_meta: Option<ActiveTunnelMeta>,
-) {
-    let mut pending = match state.pending_starts.lock() {
-        Ok(pending) => pending,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if !pending
-        .iter()
-        .any(|(queued, _, queued_generation, queued_stop, _)| {
-            queued == &id && *queued_generation == generation && *queued_stop == stop_epoch
-        })
-    {
-        pending.push_back((id, source, generation, stop_epoch, expected_meta));
+fn enqueue_start(state: &AppState, request: PendingStart) {
+    let mut pending = state
+        .pending_starts
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if !pending.iter().any(|item| item.same_request(&request)) {
+        pending.push_back(request);
     }
 }
 
@@ -386,32 +363,10 @@ fn dispatch_pending(state: &AppState) {
             Ok(mut pending) => pending.pop_front(),
             Err(poisoned) => poisoned.into_inner().pop_front(),
         };
-        let Some((id, source, generation, stop_epoch, expected_meta)) = request else {
-            break;
-        };
-        if state.stop_epoch.load(Ordering::Acquire) != stop_epoch {
-            continue;
-        }
-        let current_generation = state.config_generation.load(Ordering::Acquire);
-        let effective_generation = if generation == current_generation {
-            generation
-        } else if source != StartSource::Manual {
-            current_generation
-        } else {
-            continue;
-        };
-        let meta = expected_meta.or_else(|| approved_meta_for(state, &id));
-        if source == StartSource::AutoStart && meta.is_none() {
-            continue;
-        }
-        if let Some(handle) = spawn_start(
-            state.clone(),
-            id,
-            source,
-            effective_generation,
-            stop_epoch,
-            meta,
-        ) {
+        let Some(request) = request else { break };
+        if request.is_current(state)
+            && let Some(handle) = spawn_start(state, request)
+        {
             workers.push(handle);
         }
     }
@@ -421,47 +376,31 @@ fn available_worker_capacity(active: usize) -> usize {
     MAX_START_WORKERS.saturating_sub(active)
 }
 
-fn spawn_start(
-    state: AppState,
-    id: String,
-    source: StartSource,
-    generation: u64,
-    stop_epoch: u64,
-    expected_meta: Option<ActiveTunnelMeta>,
-) -> Option<thread::JoinHandle<()>> {
+fn spawn_start(state: &AppState, request: PendingStart) -> Option<thread::JoinHandle<()>> {
     let worker_state = state.clone();
-    let worker_id = id.clone();
+    let job = request.clone();
     let handle = thread::Builder::new()
-        .name(format!("tunnel-start-{id}"))
+        .name(format!("tunnel-start-{}", job.id))
         .spawn(move || {
-            let _ = start_by_id_verified(
-                &worker_state,
-                &worker_id,
-                source,
-                Some(generation),
-                Some(stop_epoch),
-                expected_meta.as_ref(),
-            );
+            let _ = start_by_id_verified(&worker_state, job);
         });
-    let Ok(handle) = handle else {
-        let reconnect = current_config(&state)
-            .ok()
-            .and_then(|(config, current_generation, _)| {
-                (current_generation == generation).then_some(config)
-            })
-            .and_then(|config| config.tunnels.into_iter().find(|tunnel| tunnel.id == id))
-            .is_some_and(|tunnel| tunnel.auto_reconnect);
-        if let Ok(mut runtime) = state.runtime.lock() {
-            runtime.fail_spawn(
-                &id,
-                "无法创建 Tunnel 启动线程".into(),
-                reconnect,
-                Instant::now(),
-            );
+    match handle {
+        Ok(worker) => Some(worker),
+        Err(_) => {
+            if let Ok(mut runtime) = state.runtime.lock()
+                && request.is_current(state)
+                && runtime.accepts(&request.id, request.source)
+            {
+                runtime.fail_spawn(
+                    &request.id,
+                    "无法创建 Tunnel 启动线程，请手动启动".into(),
+                    false,
+                    Instant::now(),
+                );
+            }
+            None
         }
-        return None;
-    };
-    Some(handle)
+    }
 }
 
 fn current_config(state: &AppState) -> Result<(Config, u64, u64), String> {

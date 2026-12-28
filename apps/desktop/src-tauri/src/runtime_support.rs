@@ -1,7 +1,5 @@
 use std::{
     collections::{HashMap, VecDeque},
-    io,
-    net::{TcpListener, ToSocketAddrs},
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
@@ -13,13 +11,7 @@ use std::{
 
 pub(crate) type StopSignal = Arc<(Mutex<bool>, Condvar)>;
 pub(crate) type ApprovedAutoStartMap = HashMap<String, crate::runtime::ActiveTunnelMeta>;
-pub(crate) type PendingStart = (
-    String,
-    crate::orchestration::StartSource,
-    u64,
-    u64,
-    Option<crate::runtime::ActiveTunnelMeta>,
-);
+use crate::orchestration::PendingStart;
 
 pub(crate) fn new_stop_signal() -> StopSignal {
     Arc::new((Mutex::new(false), Condvar::new()))
@@ -51,7 +43,7 @@ pub(crate) fn wait_stop_signal(signal: &StopSignal, timeout: Duration) -> bool {
 }
 
 use serde::Serialize;
-use ssh_forward_config::{Config, Tunnel, TunnelType};
+use ssh_forward_config::{Config, Tunnel};
 use ssh_forward_ssh::OpenSshForward;
 
 use crate::runtime::RuntimeStore;
@@ -70,6 +62,7 @@ impl StartTicket {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) config_path: Arc<Mutex<PathBuf>>,
+    pub(crate) preferences_path: PathBuf,
     pub(crate) config_operation: Arc<Mutex<()>>,
     pub(crate) runtime: Arc<Mutex<RuntimeStore<OpenSshForward>>>,
     pub(crate) shutdown: Arc<AtomicBool>,
@@ -166,8 +159,9 @@ impl ForwardControl for OpenSshForward {
     }
 }
 
-const READY_POLL: Duration = Duration::from_millis(40);
-const READY_TIMEOUT_MAX: Duration = Duration::from_secs(30);
+#[path = "readiness.rs"]
+mod readiness;
+pub(crate) use readiness::{verify_local_listening, wait_until_ready};
 
 pub(crate) fn describe_exit(config: &Config, tunnel_id: &str, stderr: &[String]) -> String {
     if !stderr.is_empty() {
@@ -203,109 +197,6 @@ pub(crate) fn describe_exit(config: &Config, tunnel_id: &str, stderr: &[String])
         .into()
 }
 
-pub(crate) fn wait_until_ready<F: ForwardControl>(
-    forward: &mut F,
-    tunnel: &Tunnel,
-    connect_timeout_seconds: u16,
-    ticket: &StartTicket,
-) -> Result<(), String> {
-    let timeout = Duration::from_secs(u64::from(connect_timeout_seconds).saturating_add(2))
-        .min(READY_TIMEOUT_MAX);
-    let deadline = Instant::now() + timeout;
-    loop {
-        if ticket.cancelled() {
-            return Err("Tunnel 启动已取消".into());
-        }
-        if !forward.running()? {
-            return Err(describe_ready_exit(&forward.exit_stderr_tail()));
-        }
-        match tunnel.kind {
-            TunnelType::Remote => {
-                if forward.remote_forward_confirmed() {
-                    return Ok(());
-                }
-                if Instant::now() >= deadline {
-                    return Err("OpenSSH 未在就绪窗口内收到远端端口绑定确认".into());
-                }
-            }
-            _ => {
-                if let Some(bind_error) = forward.local_bind_error() {
-                    return Err(bind_error);
-                }
-                if forward.local_forward_confirmed() && verify_local_listening(forward, tunnel)? {
-                    return Ok(());
-                }
-                if Instant::now() >= deadline {
-                    return Err(format!(
-                        "OpenSSH 未在就绪窗口内确认监听 {}:{}",
-                        tunnel.local.host, tunnel.local.port
-                    ));
-                }
-            }
-        }
-        thread::sleep(READY_POLL);
-    }
-}
-
-pub(crate) fn verify_local_listening<F: ForwardControl>(
-    forward: &F,
-    tunnel: &Tunnel,
-) -> Result<bool, String> {
-    let Ok(addrs_iter) = (tunnel.local.host.as_str(), tunnel.local.port).to_socket_addrs() else {
-        return Ok(false);
-    };
-    let targets: Vec<std::net::SocketAddr> = addrs_iter.collect();
-    if targets.is_empty() {
-        return Ok(false);
-    }
-    let listening_ips = forward.local_listening_ips();
-    let mut any_bound = false;
-    for addr in &targets {
-        let bound = matches!(
-            TcpListener::bind(addr),
-            Err(error) if error.kind() == io::ErrorKind::AddrInUse
-        );
-        if bound {
-            any_bound = true;
-            if !listening_ips.is_empty()
-                && !listening_ips.iter().any(|ip| {
-                    *ip == addr.ip() || (ip.is_unspecified() && ip.is_ipv4() == addr.ip().is_ipv4())
-                })
-            {
-                return Err(format!(
-                    "本地地址 {} 被其他进程占用，导致双栈监听不完整",
-                    addr
-                ));
-            }
-        }
-    }
-    if !any_bound {
-        return Ok(false);
-    }
-    if let Some(pid) = forward.process_id() {
-        crate::platform::verify_local_port_ownership(&targets, pid)?;
-    }
-    Ok(true)
-}
-
-fn describe_ready_exit(stderr: &[String]) -> String {
-    if stderr.is_empty() {
-        "OpenSSH 在就绪前退出".into()
-    } else {
-        format!(
-            "OpenSSH 在就绪前退出：\n{}",
-            stderr
-                .iter()
-                .rev()
-                .take(8)
-                .rev()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n")
-        )
-    }
-}
-
 fn tunnel_status_with_drift<F>(
     runtime: &RuntimeStore<F>,
     tunnel: &Tunnel,
@@ -316,9 +207,10 @@ fn tunnel_status_with_drift<F>(
             && let Some(meta) = runtime.meta(&tunnel.id)
             && !meta.same_route_in_config(tunnel, config)
         {
+            let (listen, target) = meta.endpoints();
             status.config_drift = Some(format!(
-                "运行中参数 ({}:{}) 与当前配置文件不一致，停止重启后按新配置生效",
-                meta.local_host, meta.local_port
+                "运行中参数 ({} → {}) 与当前配置文件不一致，停止重启后按新配置生效",
+                listen, target
             ));
         }
         status
@@ -357,9 +249,9 @@ pub(crate) fn statuses_by_name<F>(
             continue;
         }
         if let Some(mut status) = runtime.status(id) {
+            let (listen, target) = meta.endpoints();
             status.config_drift = Some(format!(
-                "该转发 ({}:{}) 已从配置文件中移除，但仍在后台运行",
-                meta.local_host, meta.local_port
+                "该转发 ({listen} → {target}) 已从配置文件中移除，但仍在后台运行"
             ));
             let key = if map.contains_key(&meta.name)
                 || config.tunnels.iter().any(|tunnel| tunnel.name == meta.name)
@@ -424,6 +316,10 @@ pub(crate) fn running_status(
 /// 供托盘“停止全部转发”和窗口销毁使用；`cleanup_forwards` 在应用真正退出时调用它。
 /// 若有隧道正在被巡检线程持有句柄且在超时窗口内未完成回收，返回超时隧道 ID 列表。
 pub(crate) fn stop_all_forwards(state: &AppState) -> Result<(), Vec<String>> {
+    let _operation = state
+        .config_operation
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     state.stop_epoch.fetch_add(1, Ordering::AcqRel);
     state.auto_start_cancelled_epoch.store(
         state.auto_start_epoch.load(Ordering::Acquire),

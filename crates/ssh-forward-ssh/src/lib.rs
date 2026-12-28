@@ -2,6 +2,8 @@ mod arguments;
 mod askpass;
 mod connection;
 mod jump;
+#[cfg(windows)]
+mod jump_meter;
 mod logging;
 mod process;
 
@@ -18,6 +20,8 @@ use thiserror::Error;
 
 pub use arguments::check_local_port;
 pub use connection::{ConnectionSpec, interactive_ssh_arguments};
+#[cfg(windows)]
+pub use jump_meter::DirectTransport;
 pub use logging::rotated_log_path;
 pub use process::{OpenSshForward, SshExitReport};
 #[cfg(windows)]

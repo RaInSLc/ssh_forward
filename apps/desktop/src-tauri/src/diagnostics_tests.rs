@@ -163,3 +163,37 @@ fn default_health_report_includes_segmented_evidence_without_app_requests() {
     assert!(report.contains("[分段验证证据]"));
     assert!(report.contains("未发送应用层请求"));
 }
+
+#[test]
+fn absent_owner_never_sends_http_or_claims_listener() {
+    let tunnel: Tunnel = serde_json::from_value(serde_json::json!({
+        "id": "x", "name": "test", "host_id": "a", "type": "local",
+        "local": {"host": "::1", "port": 18080},
+        "remote": {"host": "2001:db8::10", "port": 8080}
+    }))
+    .unwrap();
+    let status = crate::runtime_support::running_status(1, 0, None);
+    let report = format_health_report(&Config::default(), &tunnel, Some(&status), true);
+    assert!(report.contains("未确认"));
+    assert!(report.contains("未发送应用层请求"));
+    assert!(report.contains("[::1]:18080"));
+    assert!(report.contains("[2001:db8::10]:8080"));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_replacement_listener_receives_no_health_connection() {
+    let replacement = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = replacement.local_addr().unwrap();
+    replacement.set_nonblocking(true).unwrap();
+    let unrelated = std::process::id().wrapping_add(1);
+    for http in [false, true] {
+        assert!(checked_probe(address, Some(unrelated), http).is_err());
+        assert_eq!(
+            replacement.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+    assert!(checked_probe(address, Some(std::process::id()), false).is_ok());
+    assert!(replacement.accept().is_ok());
+}

@@ -30,6 +30,8 @@ pub struct OpenSshForward {
     process_group: Option<libc::pid_t>,
     #[cfg(windows)]
     job: Option<crate::windows_job::ScopedProcessJob>,
+    #[cfg(windows)]
+    meter: crate::jump_meter::Monitoring,
     diagnostics: Arc<Mutex<Diagnostics>>,
     stderr_reader: Option<JoinHandle<()>>,
     reader_done: Arc<(Mutex<bool>, Condvar)>,
@@ -38,6 +40,16 @@ pub struct OpenSshForward {
 
 impl OpenSshForward {
     pub fn start(spec: &ForwardSpec<'_>) -> Result<Self, SshError> {
+        Self::start_inner(spec, false)
+    }
+
+    pub fn start_monitored(spec: &ForwardSpec<'_>) -> Result<Self, SshError> {
+        Self::start_inner(spec, true)
+    }
+
+    fn start_inner(spec: &ForwardSpec<'_>, monitor: bool) -> Result<Self, SshError> {
+        #[cfg(not(windows))]
+        let _ = monitor;
         check_local_port(spec.tunnel)?;
         let diagnostics = Arc::new(Mutex::new(Diagnostics::new(spec.log_path)));
         if let Ok(mut diagnostics) = diagnostics.lock() {
@@ -58,11 +70,12 @@ impl OpenSshForward {
             jump_host: spec.jump_host,
             known_hosts: spec.known_hosts,
         };
-        let mut command = connection.prepare(
-            forward_arguments(spec.tunnel),
-            None,
-            &spec.tunnel.custom_options,
-        )?;
+        let arguments = forward_arguments(spec.tunnel);
+        #[cfg(windows)]
+        let (mut command, meter) =
+            crate::jump_meter::prepare_forward(spec, monitor, &connection, arguments)?;
+        #[cfg(not(windows))]
+        let mut command = connection.prepare(arguments, None, &spec.tunnel.custom_options)?;
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -97,6 +110,8 @@ impl OpenSshForward {
             process_group,
             #[cfg(windows)]
             job,
+            #[cfg(windows)]
+            meter,
             diagnostics,
             stderr_reader,
             reader_done,
@@ -104,8 +119,52 @@ impl OpenSshForward {
         })
     }
 
+    /// One SSH stream per instance, either direct to the target or inside the jump.
+    /// Includes protocol overhead. Do not add to per-service TCP counters.
+    pub fn transport_bytes(&self) -> Option<(u64, u64)> {
+        #[cfg(windows)]
+        {
+            self.meter.active()?.totals()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    pub fn jump_transport_bytes(&self) -> Option<(u64, u64)> {
+        #[cfg(windows)]
+        if self.direct_transport().is_some() {
+            return None;
+        }
+        self.transport_bytes()
+    }
+
+    #[cfg(windows)]
+    pub fn direct_transport(&self) -> Option<crate::DirectTransport> {
+        self.meter.active()?.direct_info()
+    }
+
+    #[cfg(windows)]
+    pub fn transport_note(&self) -> Option<&'static str> {
+        self.meter.note()
+    }
+
     pub fn id(&self) -> u32 {
         self.child.id()
+    }
+
+    /// Includes the proxy and the SSH connection to a jump host on Windows.
+    /// If the job cannot be queried, retain only the directly owned child.
+    pub fn managed_process_ids(&self) -> Vec<u32> {
+        #[cfg(windows)]
+        if let Some(job) = &self.job
+            && let Ok(ids) = job.process_ids()
+            && ids.contains(&self.id())
+        {
+            return ids;
+        }
+        vec![self.id()]
     }
 
     pub fn is_running(&mut self) -> Result<bool, SshError> {
@@ -412,6 +471,8 @@ mod tests {
             process_group: None,
             #[cfg(windows)]
             job: None,
+            #[cfg(windows)]
+            meter: crate::jump_meter::Monitoring::Off,
             diagnostics,
             stderr_reader,
             reader_done,
