@@ -5,6 +5,7 @@ mod autostart;
 mod commands;
 mod commands_support;
 mod diagnostics;
+mod files;
 mod host_tools;
 mod inputs;
 mod key_provisioning;
@@ -15,6 +16,7 @@ mod platform;
 mod retry;
 mod runtime;
 mod runtime_support;
+mod sftp;
 mod snapshot;
 mod supervisor;
 mod tcp;
@@ -35,7 +37,9 @@ use tauri::Manager;
 
 fn main() {
     ssh_forward_ssh::dispatch_ssh_helper();
+    sftp::dispatch();
     tauri::Builder::default()
+        .manage(files::FileManager::default())
         .plugin(tauri_plugin_single_instance::init(
             |app, _arguments, _cwd| {
                 tray::show_main_window(app);
@@ -103,6 +107,9 @@ fn main() {
                 }
             }
             tauri::WindowEvent::Destroyed => {
+                if let Some(files) = window.try_state::<files::FileManager>() {
+                    files.close(None);
+                }
                 if let Some(state) = window.try_state::<AppState>() {
                     // 窗口重建/WebView 崩溃时只停止转发，不能永久关闭监督线程。
                     let _ = stop_all_forwards(&state);
@@ -138,6 +145,17 @@ fn main() {
             host_tools::import_ssh_config_hosts,
             host_tools::export_sanitized_config,
             terminal::open_host_terminal,
+            sftp::open_host_ssh,
+            sftp::open_host_sftp,
+            files::sftp_begin,
+            files::sftp_connect,
+            files::sftp_list,
+            files::sftp_mkdir,
+            files::sftp_transfer,
+            files::sftp_check_transfer,
+            files::sftp_status,
+            files::sftp_cancel,
+            files::sftp_close,
             commands::check_ssh_key_tools,
             commands::prepare_ssh_key,
             key_provisioning::deploy_host_public_key,
@@ -152,6 +170,9 @@ fn main() {
                 tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
             ) && let Some(state) = app_handle.try_state::<AppState>()
             {
+                if let Some(files) = app_handle.try_state::<files::FileManager>() {
+                    files.close(None);
+                }
                 cleanup_forwards(&state);
             }
         });

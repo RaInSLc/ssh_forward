@@ -1,6 +1,7 @@
 import type { FormEvent } from "react";
 import type { Host, Tunnel, TunnelForm, TunnelType } from "../../types";
 import { browserPreviewUrl, isBrowserLoopbackHost, parseBrowserAccess } from "../../browserAccess";
+import { accessAddress, endpointAddress } from "../../tunnelPresentation";
 import { Field, Modal } from "../Modal";
 
 export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
@@ -72,7 +73,7 @@ export function TunnelFormModal({ editing, form, setForm, hosts, advancedMode,
         本地端口 {dynamic ? form.dynamicListenHost : form.localHost}:{dynamic ? form.dynamicListenPort : form.localPort} 已被转发「{conflict.name}」占用，两者无法同时启动，请改用其它端口。
       </small>}
       {dynamic ? <div className="auth-hint-card"><p><strong>SOCKS5 动态代理使用提示：</strong></p>
-        <p>启动后配置 <code>socks5://{form.dynamicListenHost}:{form.dynamicListenPort}</code> 即可通过远端服务器访问网络。</p>
+        <p>启动后在本机配置 <code>{accessAddress("dynamic", endpointAddress(form.dynamicListenHost, form.dynamicListenPort))}</code> 即可通过远端服务器访问网络。</p>
       </div> : <div className="pair"><Field
         label={remote ? "远程绑定地址 (通常 0.0.0.0 或 127.0.0.1)" : "远端目标主机"}
         value={remote ? form.reverseRemoteHost : form.remoteHost}

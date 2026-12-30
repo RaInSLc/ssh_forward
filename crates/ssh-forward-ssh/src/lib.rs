@@ -1,11 +1,14 @@
 mod arguments;
 mod askpass;
 mod connection;
+pub mod files;
+mod forward_failure;
 mod jump;
 #[cfg(windows)]
 mod jump_meter;
 mod logging;
 mod process;
+mod sftp;
 
 #[cfg(unix)]
 mod unix_process;
@@ -20,6 +23,7 @@ use thiserror::Error;
 
 pub use arguments::check_local_port;
 pub use connection::{ConnectionSpec, interactive_ssh_arguments};
+pub use forward_failure::ForwardFailure;
 #[cfg(windows)]
 pub use jump_meter::DirectTransport;
 pub use logging::rotated_log_path;

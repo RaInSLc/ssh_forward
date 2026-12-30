@@ -394,7 +394,7 @@ fn running_status_exposes_recent_channel_warning() {
         forward,
         Ok(true),
         String::new(),
-        Some("远端目标不可达：connect failed".into()),
+        Some("转发目标连接失败 · channel 2: open failed: connect failed".into()),
         true,
         Instant::now(),
     );
@@ -402,7 +402,7 @@ fn running_status_exposes_recent_channel_warning() {
     assert_eq!(status.state, "running");
     assert_eq!(
         status.message.as_deref(),
-        Some("远端目标不可达：connect failed")
+        Some("转发目标连接失败 · channel 2: open failed: connect failed")
     );
 }
 

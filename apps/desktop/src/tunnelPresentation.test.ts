@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { presentTunnel } from "./tunnelPresentation";
+import { accessAddress, presentTunnel } from "./tunnelPresentation";
 import type { Host, Tunnel } from "./types";
 
 const host: Host = { id: "host", name: "server", hostname: "2001:db8::1",
@@ -49,6 +49,31 @@ describe("IPv6 endpoint links", () => {
     }, [host]);
     expect(remote.copyAddress).toBe("127.0.0.1:9000");
     expect(remote.sourceAddress).toBe("127.0.0.1:9000");
+  });
+});
+
+describe("通配监听与实际入口", () => {
+  it.each([
+    ["0.0.0.0", "127.0.0.1:8080"],
+    ["::", "[::1]:8080"],
+    ["[::]", "[::1]:8080"],
+    ["0:0:0:0:0:0:0:0", "[::1]:8080"],
+    ["192.0.2.3", "192.0.2.3:8080"],
+    ["2001:db8::9", "[2001:db8::9]:8080"],
+    ["127.0.0.8", "127.0.0.8:8080"],
+  ])("%s 不改监听，只转换复制值", (address, expected) => {
+    for (const type of ["local", "dynamic"] as const) {
+      const model = presentTunnel({ ...tunnel, type, local: { host: address, port: 8080 } }, [host]);
+      expect(model.sourceAddress).toContain(address);
+      expect(model.copyAddress).toBe((type === "dynamic" ? "socks5://" : "") + expected);
+      expect(accessAddress(type, model.sourceAddress)).toBe(model.copyAddress);
+    }
+  });
+
+  it("反向通配只用远端主机，不返回无效的本机入口", () => {
+    expect(accessAddress("remote", "[::]:9090", "b.test")).toBe("b.test:9090");
+    expect(accessAddress("remote", "0.0.0.0:9090")).toBe("");
+    expect(accessAddress("remote", "[::]:9090", "::")).toBe("");
   });
 });
 

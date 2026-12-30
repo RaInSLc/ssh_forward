@@ -1,13 +1,16 @@
 mod browser;
 mod commit;
 mod model;
+#[cfg(windows)]
+mod stage_identity;
 mod validation;
+#[cfg(windows)]
+#[doc(hidden)]
+pub use stage_identity::verify_stage;
 
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use serde_json::Value;
@@ -17,7 +20,6 @@ pub use model::*;
 pub use validation::{ConfigError, listen_addresses_conflict, validate, validate_custom_options};
 
 pub const CONFIG_VERSION: u32 = 2;
-static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// 生成可安全分享的配置副本：清除凭据、私钥路径、代理命令与自定义选项等敏感字段。
 pub fn sanitize_for_sharing(config: &Config) -> Config {
@@ -118,51 +120,9 @@ pub fn write_with_condition(
 
     #[cfg(windows)]
     commit::ensure_reconciled(path)?;
-    let (temporary_path, mut temporary) = create_temporary(path)?;
-    let written = temporary
-        .write_all(bytes)
-        .and_then(|_| temporary.sync_all());
-    drop(temporary);
-    if let Err(source) = written {
-        let _ = fs::remove_file(&temporary_path);
-        return Err(ConfigError::Write {
-            path: temporary_path,
-            source,
-        });
-    }
-    commit::publish(path, &temporary_path, condition)
-}
-
-fn create_temporary(path: &Path) -> Result<(PathBuf, fs::File), ConfigError> {
-    for _ in 0..32 {
-        let sequence = TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temporary_path =
-            path.with_extension(format!("json.{}.{sequence}.tmp", std::process::id()));
-        let mut options = fs::OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&temporary_path) {
-            Ok(file) => return Ok((temporary_path, file)),
-            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(source) => {
-                return Err(ConfigError::Write {
-                    path: temporary_path,
-                    source,
-                });
-            }
-        }
-    }
-    Err(ConfigError::Write {
-        path: path.to_path_buf(),
-        source: std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "cannot reserve temporary config file",
-        ),
-    })
+    let mut staged = commit::Staged::create(path)?;
+    staged.write(bytes)?;
+    commit::publish(path, &staged, condition, bytes)
 }
 
 /// 跨进程配置文件锁。

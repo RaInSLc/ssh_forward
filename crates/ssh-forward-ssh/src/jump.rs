@@ -62,6 +62,7 @@ pub(crate) fn quote_executable(path: &Path) -> String {
 pub(crate) fn clear_environment(command: &mut Command) {
     #[cfg(windows)]
     command
+        .env_remove(crate::sftp::JUMP_SESSION)
         .env_remove(crate::jump_meter::ENV)
         .env_remove(crate::jump_meter::DIRECT);
     command.env_remove(PROXY_ARGS);
@@ -109,6 +110,9 @@ fn run_proxy() -> io::Result<i32> {
     {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        if credential.is_some() && env::var(crate::sftp::JUMP_SESSION).as_deref() == Ok("1") {
+            crate::sftp::pin_askpass(&mut command)?;
+        }
         command.creation_flags(CREATE_NO_WINDOW);
         if let Some(meter) = crate::jump_meter::Meter::from_environment() {
             return meter.run(&mut command);

@@ -18,7 +18,7 @@ const canonicalIpv6 = (host: string): string | null => {
   return canonical.every((group) => group === "0") ? "::" : canonical.join(":");
 };
 
-const normalize = (value: string) => {
+export const normalizeListenAddress = (value: string) => {
   const trimmed = value.trim().toLowerCase();
   const host = trimmed.startsWith("[") && trimmed.endsWith("]")
     ? trimmed.slice(1, -1)
@@ -40,8 +40,8 @@ const isV4 = (host: string) => host === "localhost" || isIpv4(host);
 const isV6 = (host: string) => host === "localhost" || isIpv6(host);
 
 export const listenAddressesConflict = (left: string, right: string) => {
-  const first = normalize(left);
-  const second = normalize(right);
+  const first = normalizeListenAddress(left);
+  const second = normalizeListenAddress(right);
   if (first === second) return true;
   if (isLoopback(first) && isLoopback(second)) return true;
   return first === "0.0.0.0" && isV4(second)

@@ -35,6 +35,131 @@ fn openssh_arguments(spec: &ForwardSpec<'_>) -> Vec<String> {
     arguments
 }
 
+#[test]
+fn ssh_and_sftp_consoles_use_distinct_port_options_and_no_tunnel_arguments() {
+    let mut host = sample_host();
+    host.hostname = "::1".into();
+    host.port = 2233;
+    host.username = "ops".into();
+    host.compression = Some(true);
+    host.auth.kind = AuthType::PrivateKey;
+    host.auth.private_key = Some("path with spaces/target key".into());
+    let settings = Settings {
+        host_key_policy: HostKeyPolicy::Strict,
+        ..Settings::default()
+    };
+    let spec = ConnectionSpec {
+        settings: &settings,
+        host: &host,
+        jump_host: None,
+        known_hosts: Some(Path::new("known hosts")),
+    };
+    let cmd = spec.prepare_sftp(Path::new("sftp")).unwrap();
+    let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+    let shell = spec.prepare_ssh_console(Path::new("ssh")).unwrap();
+    let shell_args: Vec<_> = shell.get_args().map(|s| s.to_str().unwrap()).collect();
+    assert_eq!(shell.get_program(), "ssh");
+    assert_eq!(
+        &shell_args[shell_args.len() - 4..],
+        &["-p", "2233", "--", "ops@[::1]"]
+    );
+    assert_eq!(&shell_args[..shell_args.len() - 4], &args[..args.len() - 4]);
+    for flag in [
+        "-P",
+        "-N",
+        "-L",
+        "-R",
+        "-D",
+        "-s",
+        "-T",
+        "sftp",
+        "BatchMode=yes",
+    ] {
+        assert!(!shell_args.contains(&flag), "{flag}");
+    }
+    assert_eq!(cmd.get_program(), "sftp");
+    assert_eq!(&args[args.len() - 4..], &["-P", "2233", "--", "ops@[::1]"]);
+    for value in [
+        "-C",
+        "-i",
+        "path with spaces/target key",
+        "ControlPath=none",
+        "ClearAllForwardings=yes",
+        "StrictHostKeyChecking=yes",
+        "UserKnownHostsFile=\"known hosts\"",
+    ] {
+        assert!(args.contains(&value), "{value}");
+    }
+    for flag in ["-N", "-D", "-L", "-R", "-p", "BatchMode=yes"] {
+        assert!(!args.contains(&flag), "{flag}");
+    }
+}
+
+#[test]
+fn consoles_cannot_fall_back_to_direct_or_share_jump_identity() {
+    let mut jump = sample_host();
+    jump.id = "jump".into();
+    jump.username = "gateway".into();
+    jump.auth.kind = AuthType::PrivateKey;
+    jump.auth.private_key = Some("jump key".into());
+    let mut host = sample_host();
+    host.jump_host_id = Some(jump.id.clone());
+    host.auth.kind = AuthType::PrivateKey;
+    host.auth.private_key = Some("target key".into());
+    let settings = Settings::default();
+    let spec = ConnectionSpec {
+        settings: &settings,
+        host: &host,
+        jump_host: None,
+        known_hosts: Some(Path::new("host keys")),
+    };
+    let program = Path::new("sftp");
+    assert!(spec.prepare_sftp(program).is_err());
+    assert!(spec.prepare_ssh_console(Path::new("ssh")).is_err());
+    let spec = ConnectionSpec {
+        jump_host: Some(&jump),
+        ..spec
+    };
+    for cmd in [
+        spec.prepare_sftp(program).unwrap(),
+        spec.prepare_ssh_console(Path::new("ssh")).unwrap(),
+    ] {
+        check_jump_identity(cmd);
+    }
+    let mut disabled = jump.clone();
+    disabled.enabled = false;
+    let invalid = ConnectionSpec {
+        jump_host: Some(&disabled),
+        ..spec
+    };
+    assert!(invalid.prepare_sftp(program).is_err());
+    assert!(invalid.prepare_ssh_console(Path::new("ssh")).is_err());
+}
+
+fn check_jump_identity(cmd: std::process::Command) {
+    let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+    assert!(args.contains(&"target key") && !args.contains(&"jump key"));
+    assert!(args.iter().any(|a| a.starts_with("ProxyCommand=")));
+    assert!(args.contains(&"StrictHostKeyChecking=accept-new"));
+    let proxy = cmd
+        .get_envs()
+        .find(|(name, _)| *name == "SSH_FORWARD_PROXY_ARGS")
+        .and_then(|(_, value)| value)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    for expected in [
+        "jump key",
+        "gateway@",
+        "StrictHostKeyChecking=accept-new",
+        "host keys",
+        "-W",
+    ] {
+        assert!(proxy.contains(expected), "{expected}");
+    }
+    assert!(!proxy.contains("target key"));
+}
+
 fn sample_host() -> Host {
     Host {
         id: "host-1".into(),

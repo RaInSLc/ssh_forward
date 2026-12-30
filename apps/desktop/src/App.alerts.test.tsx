@@ -157,14 +157,21 @@ describe("连接异常统一弹窗", () => {
     expect(screen.queryByRole("dialog", { name: /连接异常/ })).toBeNull();
   });
 
-  it("paused 告警提示手动重试，并对端服务丢失给出对应标题", async () => {
+  it.each([
+    ["forwardingDenied", "转发请求被拒绝", "administratively prohibited", "转发权限"],
+    ["remoteBindFailed", "远端绑定未成功", "remote port forwarding failed", "远端端口占用"],
+    ["localBindFailed", "本地监听未成功", "bind: address already in use", "本机端口"],
+    ["remoteServiceDown", "转发目标连接失败", "open failed: connect failed", "由本机连接服务"],
+    ["channelOpenFailed", "转发通道打开失败", "channel open failed", "诊断日志"],
+  ])("暂停时按 %s 给出具体标题和排查方向", async (alertKind, title, message, hint) => {
     invoke.mockImplementation(async (command: string) => command === "get_snapshot"
-      ? snapshot({ forward: { state: "paused",
-          message: "remote port forwarding failed", alertKind: "remoteServiceDown" } })
-      : undefined);
+      ? snapshot({ forward: { state: "paused", message, alertKind } }) : undefined);
     render(<App />); await waitForHost();
-    const dialog = await screen.findByRole("dialog", { name: /连接异常：对端服务丢失/ });
+    const dialog = await screen.findByRole("dialog", { name: `连接异常：${title}` });
     expect(within(dialog).getByText(/手动重试/)).toBeTruthy();
+    expect(dialog.textContent).toContain(message);
+    expect(dialog.textContent).toContain(hint);
+    expect(dialog.textContent).not.toContain("对端服务丢失");
   });
 
   it("恢复 running 后再次发生相同错误会重新弹窗", async () => {

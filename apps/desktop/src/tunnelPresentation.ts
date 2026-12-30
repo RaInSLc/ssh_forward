@@ -1,3 +1,4 @@
+import { normalizeListenAddress } from "./listenAddresses";
 import type { Host, Status, Tunnel, TunnelGroup, TunnelType } from "./types";
 
 export type TunnelPresentation = {
@@ -34,7 +35,7 @@ const statusLabels = {
   error: "异常",
 } as const;
 
-const endpointAddress = (host: string, port: number) =>
+export const endpointAddress = (host: string, port: number | string) =>
   `${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
 
 const bareHost = (host: string) => host.trim().toLowerCase().replace(/^\[|\]$/g, "");
@@ -45,17 +46,27 @@ const isLoopbackHost = (host: string) => {
 };
 
 const isWildcardHost = (host: string) => {
-  const value = bareHost(host);
+  const value = normalizeListenAddress(host);
   return value === "0.0.0.0" || value === "::" || value === "*";
 };
 
 // Bind endpoints describe the listener. A wildcard is not an address to dial.
 export function accessAddress(kind: TunnelType, listen: string, sshHost?: string): string {
-  if (kind === "dynamic") return `socks5://${listen}`;
-  if (kind !== "remote" || !sshHost) return listen;
   const split = listen.lastIndexOf(":");
-  if (split < 0 || !isWildcardHost(listen.slice(0, split))) return listen;
-  return endpointAddress(sshHost, Number(listen.slice(split + 1)));
+  const host = listen.slice(0, split);
+  let address = listen;
+  if (split >= 0 && isWildcardHost(host)) {
+    // 本机客户端只走同地址族的回环。反向入口在 B，不能替换成本机地址。
+    const local = normalizeListenAddress(host) === "::" ? "::1" : "127.0.0.1";
+    const target = kind === "remote" ? sshHost : local;
+    if (!target || isWildcardHost(target)) return "";
+    address = endpointAddress(target, listen.slice(split + 1));
+  }
+  return kind === "dynamic" ? `socks5://${address}` : address;
+}
+
+export function distinctCopyAddress(listen: string, address: string) {
+  return !!address && address !== listen && address !== `socks5://${listen}`;
 }
 
 function jumpHostNames(host: Host | undefined, hosts: Host[]): string[] {
@@ -126,7 +137,7 @@ export function presentTunnel(
     ...base, modeShort: "Local", modeLong: "Local 本地转发",
     sourceLabel: "本地监听", sourceAddress: endpointAddress(tunnel.local.host, tunnel.local.port),
     targetLabel: "远端目标", targetAddress: endpointAddress(remote.host, remote.port),
-    copyAddress: endpointAddress(tunnel.local.host, tunnel.local.port),
+    copyAddress: accessAddress(tunnel.type, endpointAddress(tunnel.local.host, tunnel.local.port)),
     copyLabel: "复制地址",
   };
 }

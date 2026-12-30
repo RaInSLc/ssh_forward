@@ -240,17 +240,16 @@ impl Diagnostics {
         self.tail.iter().cloned().collect()
     }
 
-    /// 在最近 6 行中查找包含任一关键词的行，避免为一次诊断克隆完整 tail。
-    pub(crate) fn last_matching(&self, keywords: &[&str]) -> Option<String> {
-        self.tail
-            .iter()
-            .rev()
-            .take(6)
-            .find(|line| {
-                let lower = line.to_ascii_lowercase();
-                keywords.iter().any(|keyword| lower.contains(keyword))
-            })
-            .cloned()
+    /// 单次业务故障只附加在运行状态，不触发重连或宣称目标服务已经停止。
+    pub(crate) fn channel_warning(&self) -> Option<String> {
+        use crate::ForwardFailure;
+        self.tail.iter().rev().take(6).find_map(|line| {
+            let kind = ForwardFailure::from_line(line)?;
+            if matches!(kind, ForwardFailure::RemoteBind | ForwardFailure::LocalBind) {
+                return None;
+            }
+            Some(format!("{} · {}", kind.title(), line.trim()))
+        })
     }
 }
 

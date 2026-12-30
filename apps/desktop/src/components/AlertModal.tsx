@@ -3,9 +3,25 @@ import type { AlertPayload } from "../tunnelAlerts";
 import { Modal } from "./Modal";
 
 const ALERT_META: Record<AlertKind, { title: string; hint: string }> = {
+  forwardingDenied: {
+    title: "转发请求被拒绝",
+    hint: "请核对 SSH 账号允许的转发方向和目标地址。经跳板连接时，还需核对跳板到目标机的转发权限。",
+  },
+  remoteBindFailed: {
+    title: "远端绑定未成功",
+    hint: "未能确认反向转发在 SSH 服务器上的监听。请检查远端端口占用、绑定地址和服务端的监听策略。",
+  },
+  localBindFailed: {
+    title: "本地监听未成功",
+    hint: "请检查本机端口是否已被占用、监听地址是否可用，以及当前用户是否有权限绑定此端口。",
+  },
   remoteServiceDown: {
-    title: "对端服务丢失",
-    hint: "SSH 通道已建立，但远端目标服务不可达。请确认远端主机上对应端口的服务正在运行、监听地址允许本机访问，以及反向转发的远端端口是否被占用。",
+    title: "转发目标连接失败",
+    hint: "本次连接未到达目标。请核对连接发起端能否访问目标地址和端口。反向转发由本机连接服务。",
+  },
+  channelOpenFailed: {
+    title: "转发通道打开失败",
+    hint: "现有信息不足以定位原因。请查看这条转发的诊断日志，核对失败时间和链路。",
   },
   sshUnreachable: {
     title: "SSH 无法连接",
@@ -17,7 +33,7 @@ const ALERT_META: Record<AlertKind, { title: string; hint: string }> = {
   },
   networkError: {
     title: "网络异常",
-    hint: "连接过程中出现网络错误。通常是本地或对端网络波动导致，程序会自动重试；若持续失败请检查网络连接。",
+    hint: "连接异常，暂时无法确认原因。请检查网络状态并查看诊断日志。",
   },
 };
 

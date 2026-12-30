@@ -53,7 +53,9 @@ export type Settings = {
   compression: boolean;
 };
 
-export type AlertKind = "remoteServiceDown" | "sshUnreachable" | "networkError" | "configuration";
+export type AlertKind =
+  | "forwardingDenied" | "remoteBindFailed" | "localBindFailed" | "channelOpenFailed"
+  | "remoteServiceDown" | "sshUnreachable" | "networkError" | "configuration";
 
 export type Status = {
   state: TunnelState;

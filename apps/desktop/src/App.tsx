@@ -15,6 +15,7 @@ import { useSettingsSwitch } from "./hooks/useSettingsSwitch";
 import { useUpdater } from "./hooks/useUpdater";
 import { Sidebar, WorkspaceHeader } from "./components/AppChrome";
 import { ConnectionOverview } from "./components/ConnectionOverview";
+import { SftpWarning, SftpWorkspace, useSftpTarget } from "./sftp/SftpWorkspace";
 import { BatchToolbar } from "./components/BatchToolbar";
 import { FilterBar } from "./components/FilterBar";
 import { TunnelList } from "./components/TunnelList";
@@ -36,6 +37,7 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [overview, setOverview] = useState(false);
   const [configUnavailable, setConfigUnavailable] = useState(false);
+  const { workspace, openWorkspace, closeWorkspace, observeSnapshot } = useSftpTarget();
   const [notice, setNotice] = useState("正在加载配置...");
   const [hostForm, setHostForm] = useState<HostForm>(newHost);
   const [tunnelForm, setTunnelForm] = useState<TunnelForm>(newTunnel);
@@ -116,6 +118,8 @@ export default function App() {
       try {
         const res = await invoke<Snapshot>("get_snapshot");
         if (requestId !== snapshotRequestId.current || switchingConfigRef.current) return undefined;
+        // Even a coalesced poll can invalidate an existing SFTP session.
+        observeSnapshot(res);
         if (activeConfigPathRef.current && res.path !== activeConfigPathRef.current) return undefined;
         if (snapshotQueued.current && consecutiveSkippedSuccess.current === 0) {
           consecutiveSkippedSuccess.current += 1;
@@ -132,6 +136,7 @@ export default function App() {
         return res;
       } catch (error) {
         if (requestId === snapshotRequestId.current && !switchingConfigRef.current) {
+          observeSnapshot();
           if (snapshotQueued.current && consecutiveSkippedError.current === 0) {
             consecutiveSkippedError.current += 1;
           } else { consecutiveSkippedError.current = 0;
@@ -208,6 +213,7 @@ export default function App() {
       snapshotRequestId.current += 1;
       snapshotQueued.current = false;
       activeConfigPathRef.current = next.path;
+      observeSnapshot(next);
       setSnapshot(next);
       setConfigUnavailable(false);
       closeDiagnostics();
@@ -355,6 +361,11 @@ export default function App() {
     if (error) setFormError(`无法删除 Tunnel：${error}`); else { setPanel(null); setTunnelEditing(null); setTunnelForm(newTunnel()); }
   };
 
+  const [fileWarning, setFileWarning] = useState("");
+  const openHostSftp = (host: Host) => {
+    if (!switchingConfigRef.current && !configUnavailable && snapshot) openWorkspace(snapshot, host);
+  };
+
   const openHostTerminal = async (host: Host) => {
     try { const message = await invoke<string>("open_host_terminal", { name: host.name });
       snapshotNoticeActive.current = false; setNotice(message); }
@@ -369,9 +380,17 @@ export default function App() {
     ? batch.selectedIds.filter((item) => item !== id) : [...batch.selectedIds, id]);
 
   const toggleTheme = () => setTheme(theme === "light" ? "dark" : "light");
+  if (workspace) return <SftpWorkspace target={workspace.target} back={(warning) => {
+      setFileWarning(warning ?? "");
+      closeWorkspace();
+    }}
+    stale={workspace.stale} unavailable={workspace.unavailable} interruption={workspace.interruption}
+    dark={theme === "dark"} toggleTheme={toggleTheme} />;
   return <main><Sidebar overview={overview} switchView={setOverview} hosts={hosts} advancedMode={advancedMode} notice={notice} supervisor={snapshot?.supervisor}
     scheduler={snapshot?.scheduler} path={snapshot?.path}
     version={appVersion} hasUpdate={Boolean(updateAvailable)} openHost={openHost} openHostTerminal={openHostTerminal}
+    openHostSftp={openHostSftp} sftpUnavailable={configUnavailable || settingsCtl.switchingConfig
+      || !snapshot?.path || snapshot.configGeneration === undefined}
     openSettings={() => { settingsCtl.openSettings(); setPanel("settings"); }}
     openAbout={() => setAboutOpen(true)} />
     {overview ? <ConnectionOverview key={snapshot?.configEpoch ?? snapshot?.path} snapshot={snapshot} action={action}
@@ -452,7 +471,8 @@ export default function App() {
     {aboutOpen && <AboutModal version={appVersion} update={updateAvailable} checking={checkingUpdate} progress={updateProgress}
       downloaded={updateDownloaded} message={updateMessage} close={() => setAboutOpen(false)}
       checkUpdate={checkForUpdates} install={installUpdate} restart={restartApp} />}
-    {alerts.length > 0 && <AlertModal alerts={alerts} statuses={statuses}
+    {fileWarning && <SftpWarning details={fileWarning} close={() => setFileWarning("")} />}
+    {!fileWarning && alerts.length > 0 && <AlertModal alerts={alerts} statuses={statuses}
       close={() => setAlerts([])}
       diagnostics={(tunnel) => { setAlerts([]); void showDiagnostics(tunnel); }} />}
     {keyWizardHost && <KeyLoginWizardModal host={keyWizardHost} close={() => setKeyWizardHost(null)}

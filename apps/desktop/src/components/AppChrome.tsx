@@ -2,11 +2,12 @@ import type { Host, Theme, ViewMode } from "../types";
 import type { SortMode } from "../tunnelUsage";
 
 export function Sidebar({ hosts, overview, switchView, advancedMode, supervisor, scheduler, path, version, hasUpdate,
-  openHost, openHostTerminal, openSettings, openAbout }: {
+  openHost, openHostTerminal, openHostSftp, sftpUnavailable, openSettings, openAbout }: {
   overview: boolean; switchView: (value: boolean) => void;
   hosts: Host[]; advancedMode: boolean; notice: string; path?: string; version: string; hasUpdate?: boolean;
   supervisor?: { state: "running" | "stopped" | "failed"; message?: string };
   scheduler?: { active: number; pending: number; limit: number };
+  openHostSftp: (host: Host) => void; sftpUnavailable: boolean;
   openHost: (host?: Host) => void; openHostTerminal: (host: Host) => Promise<void>;
   openSettings: () => void; openAbout: () => void;
 }) {
@@ -27,16 +28,28 @@ export function Sidebar({ hosts, overview, switchView, advancedMode, supervisor,
     <div className="sidebar-section-header"><p className="eyebrow">HOSTS / 服务器列表</p>
       <button className="icon-btn" aria-label="添加服务器" title="添加服务器" onClick={() => openHost()}>+</button>
     </div>
-    <div className="host-list">{hosts.map((host) => <div className="host-row-item" key={host.id}>
-      <button className="host-row" onClick={() => openHost(host)}>
-        <i aria-hidden="true" className={host.enabled ? undefined : "disabled"}></i>
-        <span><b>{host.name}</b><small>{host.username}@{host.hostname}:{host.port}</small>
-        {advancedMode && host.jump_host_id && <span className="mini-badge">跳板机</span>}</span>
-      </button>
-      <button type="button" className="host-terminal-btn"
-        title={host.enabled ? `在系统终端中 SSH 连接 ${host.name}` : "服务器已禁用"}
-        disabled={!host.enabled} onClick={() => void openHostTerminal(host)}>终端</button>
-    </div>)}
+    <div className="host-list">{hosts.map((host) => {
+      const jump = hosts.find((item) => item.id === host.jump_host_id);
+      const sftpBlock = !host.enabled ? "服务器已禁用"
+        : sftpUnavailable ? "等待配置加载完成"
+        : host.jump_host_id && !jump?.enabled ? "跳板机不存在或已禁用" : "";
+      return <div className="host-row-item" key={host.id}>
+        <button className="host-row" onClick={() => openHost(host)}>
+          <i aria-hidden="true" className={host.enabled ? undefined : "disabled"}></i>
+          <span><b id={`host-name-${host.id}`}>{host.name}</b><small>{host.username}@{host.hostname}:{host.port}</small>
+          {advancedMode && host.jump_host_id && <span className="mini-badge">跳板机</span>}</span>
+        </button>
+        <div className="host-actions" role="group" aria-label={`${host.name} 的连接方式`}>
+          <button type="button" className="host-terminal-btn"
+            title={host.enabled ? `在系统终端中 SSH 连接 ${host.name}` : "服务器已禁用"}
+            disabled={!host.enabled} onClick={() => void openHostTerminal(host)}>终端</button>
+          <button type="button" className="host-terminal-btn"
+            aria-describedby={`host-name-${host.id}`} disabled={Boolean(sftpBlock)}
+            title={sftpBlock || `打开内置 SFTP 文件管理器 · ${host.name}${jump ? `（经 ${jump.name}）` : ""}`}
+            onClick={() => void openHostSftp(host)}>SFTP</button>
+        </div>
+      </div>;
+    })}
     {!hosts.length && <div className="empty-sidebar">点击下方按钮添加首个 SSH 服务器</div>}</div>
     <button className="outline add-host-btn" onClick={() => openHost()}>+ 添加服务器</button>
     <button className="settings-link-btn" onClick={openSettings}>全局网络与保活设置</button>

@@ -20,7 +20,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{ConfigError, create_only, replace_error, wide};
+use super::{ConfigError, Staged, replace_error, wide};
 
 fn previous(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -45,16 +45,17 @@ pub(crate) fn ensure_reconciled(path: &Path) -> Result<(), ConfigError> {
     }
 }
 
-fn rename_handle(file: &File, path: &Path) -> io::Result<()> {
+pub(super) fn rename_handle(file: &File, path: &Path, replace: bool) -> io::Result<()> {
     let name = wide(&std::path::absolute(path)?)?;
     let bytes = size_of::<FILE_RENAME_INFO>() + size_of_val(name.as_slice());
     let length = u32::try_from(bytes).map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
     let ptr = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     // SAFETY: usize storage provides pointer alignment and room for the complete
-    // trailing UTF-16 array including NUL. Flags (ReplaceIfExists) and root stay zero.
+    // trailing UTF-16 array including NUL. Root stays zero. Only unconditional saves replace.
     // The API takes the byte length excluding the terminator. All buffers outlive it.
     let ok = unsafe {
+        (*ptr).Anonymous.ReplaceIfExists = replace;
         (*ptr).FileNameLength = (size_of_val(name.as_slice()) - 2) as u32;
         let target = storage
             .as_mut_ptr()
@@ -69,7 +70,7 @@ fn rename_handle(file: &File, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn delete_on_close(file: &File) -> io::Result<()> {
+pub(super) fn delete_on_close(file: &File) -> io::Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     // SAFETY: info is initialized, correctly sized, and the original handle is still open.
     let ok = unsafe {
@@ -108,35 +109,41 @@ fn lock_original(path: &Path, expected: &[u8]) -> io::Result<File> {
 
 pub(super) fn checked_replace(
     path: &Path,
-    staged: &Path,
+    staged: &Staged,
     expected: &[u8],
+    bytes: &[u8],
 ) -> Result<(), ConfigError> {
+    staged
+        .verify(bytes, false)
+        .map_err(|source| replace_error(path, &staged.path, source))?;
     let original = lock_original(path, expected).map_err(|source| ConfigError::Write {
         path: path.into(),
         source,
     })?;
-    publish_locked(path, staged, &original, || {})
+    publish_locked(path, staged, bytes, &original, || {})
 }
 
 fn publish_locked(
     path: &Path,
-    staged: &Path,
+    staged: &Staged,
+    bytes: &[u8],
     original: &File,
     after_move: impl FnOnce(),
 ) -> Result<(), ConfigError> {
     let recovery = previous(path);
-    rename_handle(original, &recovery).map_err(|source| replace_error(path, staged, source))?;
+    rename_handle(original, &recovery, false)
+        .map_err(|source| replace_error(path, &staged.path, source))?;
     after_move();
-    if let Err(source) = create_only(staged, path) {
+    if let Err(source) = staged.install(path, bytes, false) {
         // Never roll back over another editor that has already published a new file.
-        if let Err(restore) = rename_handle(original, path) {
+        if let Err(restore) = rename_handle(original, path, false) {
             return Err(ConfigError::Recovery {
                 path: path.into(),
                 recovery,
                 reason: format!("发布失败（{source}），原位恢复被拒绝（{restore}）"),
             });
         }
-        return Err(replace_error(path, staged, source));
+        return Err(replace_error(path, &staged.path, source));
     }
     delete_on_close(original).map_err(|error| ConfigError::Recovery {
         path: path.into(),
@@ -170,15 +177,16 @@ mod tests {
     fn third_writer_wins_and_original_is_recoverable() {
         let dir = super::super::tests::directory();
         let path = dir.join("config.json");
-        let staged = dir.join("new");
+        let mut staged = Staged::create(&path).unwrap();
         fs::write(&path, b"first").unwrap();
-        fs::write(&staged, b"second").unwrap();
+        staged.write(b"second").unwrap();
         let held = lock_original(&path, b"first").unwrap();
-        let err = publish_locked(&path, &staged, &held, || {
+        let err = publish_locked(&path, &staged, b"second", &held, || {
             fs::write(&path, b"third").unwrap();
         })
         .unwrap_err();
         drop(held);
+        drop(staged);
         assert!(matches!(err, ConfigError::Recovery { .. }));
         assert_eq!(fs::read(&path).unwrap(), b"third");
         assert_eq!(fs::read(previous(&path)).unwrap(), b"first");
@@ -193,7 +201,13 @@ mod tests {
         let dir = super::super::tests::directory();
         let path = dir.join("config.json");
         fs::write(&path, b"first").unwrap();
-        assert!(checked_replace(&path, &dir.join("missing"), b"first").is_err());
+        let mut staged = Staged::create(&path).unwrap();
+        staged.write(b"new").unwrap();
+        let held = lock_original(&path, b"first").unwrap();
+        // Force verification failure after the original was moved aside.
+        assert!(publish_locked(&path, &staged, b"mismatch", &held, || {}).is_err());
+        drop(held);
+        drop(staged);
         assert_eq!(fs::read(&path).unwrap(), b"first");
         assert!(!previous(&path).exists());
         fs::remove_dir_all(dir).unwrap();

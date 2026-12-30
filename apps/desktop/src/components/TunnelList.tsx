@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 import type { Action, ActiveInstance, Host, Status, Tunnel, TunnelGroup, ViewMode } from "../types";
-import { accessAddress, presentTunnel, type TunnelPresentation } from "../tunnelPresentation";
+import { accessAddress, distinctCopyAddress, presentTunnel, type TunnelPresentation } from "../tunnelPresentation";
 import { formatUptime } from "../tunnelUsage";
 
 type Props = {
@@ -96,7 +96,7 @@ function GroupHeader({ group, props, cards = false }: { group: TunnelGroup; prop
 }
 
 function Route({ model, compact = false }: { model: TunnelPresentation; compact?: boolean }) {
-  const address = model.tunnel.type === "remote" && model.copyAddress !== model.sourceAddress
+  const address = distinctCopyAddress(model.sourceAddress, model.copyAddress)
     ? <small className="scope-hint">复制地址 · {model.copyAddress}</small> : null;
   if (compact) {
     return <><div className="table-route-cell"><span className="table-dest-desc">
@@ -190,8 +190,8 @@ function UtilityActions({ model, props, compact = false }: {
         id: model.tunnel.id, instanceId: instance?.instanceId, name: model.tunnel.name,
       })}>
       {compact ? "打开" : "打开浏览器"}</button>}
-    <button className={compact ? "btn-sm" : undefined} disabled={!model.running}
-      title={`复制 ${copyAddress}`} onClick={() => props.copy(copyAddress, copyId)}>
+    <button className={compact ? "btn-sm" : undefined} disabled={!model.running || !copyAddress}
+      title={copyAddress ? `复制 ${copyAddress}` : "无法确定远端访问地址"} onClick={() => props.copy(copyAddress, copyId)}>
       {props.copiedId === copyId ? "✓ 已复制" : compact ? "复制" : copyLabel}</button>
   </>;
 }

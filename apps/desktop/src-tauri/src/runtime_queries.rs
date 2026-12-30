@@ -435,6 +435,10 @@ pub(super) fn schedule_or_error<F>(
             };
         }
     } else {
-        entry.phase = RuntimePhase::Error(error);
+        let message = match crate::retry::alert_kind(&error) {
+            crate::retry::AlertKind::Forward(kind) => format!("{} · {error}", kind.title()),
+            _ => error,
+        };
+        entry.phase = RuntimePhase::Error(message);
     }
 }

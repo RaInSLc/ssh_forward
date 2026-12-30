@@ -6,6 +6,12 @@ use std::{
 
 use ssh_forward_config::{ConfigLock, HostKeyPolicy, SaveCondition, write_with_condition};
 
+#[path = "trust_stage.rs"]
+mod stage_file;
+#[cfg(test)]
+#[path = "trust_stage_tests.rs"]
+mod stage_tests;
+
 #[path = "trust_records.rs"]
 mod records;
 pub(crate) use records::Records;
@@ -15,6 +21,7 @@ pub(crate) use records::Records;
 pub(crate) struct KnownHostsStage {
     original: PathBuf,
     staged: PathBuf,
+    owner: stage_file::Owner,
     baseline: Option<Vec<u8>>,
     policy: HostKeyPolicy,
 }
@@ -31,8 +38,17 @@ impl KnownHostsStage {
     pub(crate) fn prepare(original: &Path, policy: HostKeyPolicy) -> Result<Self, String> {
         let baseline = read_hosts(original)?;
         let staged = original.with_file_name(format!(".known_hosts-{}", uuid::Uuid::new_v4()));
+        #[cfg(unix)]
+        let staged = {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&staged)
+                .map_err(|e| format!("创建临时信任目录失败（{e}）"))?;
+            staged.join("known_hosts")
+        };
         let mut options = fs::OpenOptions::new();
-        options.create_new(true).write(true);
+        options.create_new(true).read(true).write(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -41,7 +57,10 @@ impl KnownHostsStage {
         let mut file = options
             .open(&staged)
             .map_err(|e| format!("创建临时信任记录失败（{e}）"))?;
+        let owner = stage_file::Owner::capture(&file, &staged)
+            .map_err(|e| format!("无法确认临时信任记录归属，请检查配置目录中的临时项（{e}）"))?;
         let stage = Self {
+            owner,
             original: original.into(),
             staged,
             baseline,
@@ -69,14 +88,18 @@ impl KnownHostsStage {
         ))
     }
 
-    fn commit(&self) -> Result<Vec<u8>, String> {
+    pub(crate) fn commit(&self) -> Result<Vec<u8>, String> {
         if self.policy == HostKeyPolicy::Insecure {
             // Never turn an unchecked key into trust for a later strict connection.
             return Ok(Vec::new());
         }
         let _lock = ConfigLock::acquire(&self.original).map_err(|e| e.to_string())?;
         let current = read_hosts(&self.original)?;
-        let candidate = read_hosts(&self.staged)?.ok_or("临时信任记录缺失")?;
+        // Hold the verified reader through publication. OpenSSH may append
+        // records but the path must still identify the original stage.
+        let (_guard, candidate) = self.owner.read(&self.staged).map_err(|e| {
+            format!("无法核实临时信任记录，未提交指纹，请检查配置目录中的临时项（{e}）")
+        })?;
         let base = self.baseline.as_deref().unwrap_or_default();
         let disk = current.as_deref().unwrap_or_default();
         if (self.baseline.is_some() && current.is_none()) || !disk.starts_with(base) {
@@ -102,7 +125,14 @@ impl KnownHostsStage {
 
 impl Drop for KnownHostsStage {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.staged);
+        if let Err(error) = self.owner.discard(&self.staged)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            let _ = writeln!(
+                io::stderr(),
+                "临时信任记录未清理，请核对配置目录中的临时项（{error}）"
+            );
+        }
     }
 }
 

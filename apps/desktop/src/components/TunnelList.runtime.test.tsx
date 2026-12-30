@@ -4,7 +4,7 @@ import type { ActiveInstance, Host, Tunnel, TunnelType } from "../types";
 import { TunnelList } from "./TunnelList";
 
 const kinds: TunnelType[] = ["local", "remote", "dynamic"];
-const variants = ["unchanged", "port", "keepalive", "kind"] as const;
+const variants = ["unchanged", "port", "keepalive", "kind", "wildcard"] as const;
 const modes = { local: "Local", remote: "Remote", dynamic: "SOCKS5" };
 const host: Host = { id: "b", name: "目标", username: "demo", hostname: "2001:db8::12",
   port: 22, auth: { type: "ssh_agent" }, enabled: true, jump_host_id: "a" };
@@ -15,6 +15,7 @@ afterEach(cleanup);
 describe.each(kinds)("当前运行的 %s 转发", (kind) => {
   it.each(variants)("卡片及表格使用实际方向、地址和实例号 · %s", (variant) => {
     const changed = variant !== "unchanged";
+    const wildcard = kind !== "remote" && variant === "wildcard";
     const moved = variant === "port" || variant === "kind";
     const nextKind = variant === "kind" ? (kind === "local" ? "remote" : "local") : kind;
     const route: Tunnel = {
@@ -26,7 +27,7 @@ describe.each(kinds)("当前运行的 %s 转发", (kind) => {
     };
     const active: ActiveInstance = {
       name: route.name, tunnelId: route.id, tunnelKind: kind, instanceId: 81,
-      localListen: "[::1]:3000", targetHostname: host.hostname, jumpHostname: jump.hostname,
+      localListen: wildcard ? "[::]:3000" : "[::1]:3000", targetHostname: host.hostname, jumpHostname: jump.hostname,
       targetSummary: kind === "remote" ? "[::]:9000" :
         kind === "local" ? "127.0.0.1:9000" : "SOCKS5 动态代理",
       configDrift: changed ? "配置与运行参数不同" : undefined,
@@ -50,7 +51,8 @@ describe.each(kinds)("当前运行的 %s 转发", (kind) => {
       const root = container.querySelector<HTMLElement>(selector)!;
       const view = within(root);
       const line = root.querySelector(".tunnel-route, .table-route-cell")!.textContent!;
-      expect(line).toContain("[::1]:3000");
+      expect(line).toContain(active.localListen);
+      if (wildcard) expect(root.textContent).toContain(`复制地址 · ${expected}`);
       expect(line).not.toContain(":3001");
       expect(line).not.toContain(":9001");
       expect(root.querySelector(".mode-badge")?.textContent).toContain(modes[kind]);

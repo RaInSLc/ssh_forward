@@ -333,3 +333,26 @@ describe("配置切换与用户确认", () => {
     expect(option.checked).toBe(false);
   });
 });
+
+describe("连接详情复制通配监听入口", () => {
+  it.each([
+    ["local", "0.0.0.0:8040", "127.0.0.1:8040"],
+    ["dynamic", "[::]:8040", "socks5://[::1]:8040"],
+  ] as const)("%s 只复制本机可用入口", async (kind, listen, expected) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    try {
+      await show(() => frame(100, { ...reverse, kind, listen }));
+      click("查看连接详情 反向测试");
+      expect(screen.getByText(listen)).toBeTruthy();
+      expect(button("复制入口").title).toBe(`复制 ${expected}`);
+      click("复制入口");
+      await screen.findByText("已复制入口地址");
+      expect(writeText).toHaveBeenCalledWith(expected);
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+});

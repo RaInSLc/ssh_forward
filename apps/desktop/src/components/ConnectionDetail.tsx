@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { clock, hasBusinessBytes, hasTransport, type Flow, kindLabel, rttLabel, selectSockets, size, stateLabel, type TcpOrder, type ForwardSample, type Monitor, type Series } from "../connectionMetrics";
-import { accessAddress } from "../tunnelPresentation";
+import { accessAddress, distinctCopyAddress } from "../tunnelPresentation";
 import { formatUptime } from "../tunnelUsage";
 import type { Action, Snapshot, Tunnel } from "../types";
 import { FlowControls, direction } from "./FlowControls";
@@ -201,10 +201,10 @@ export function ConnectionDetail(props: Props) {
       {(item.status.message || item.note) && <p className="ov-warning">{item.status.message || item.note}</p>}
       <div className="ov-tools">
         {running && <button onClick={() => tcpSection.current?.scrollIntoView({ block: "start" })}>查看 TCP</button>}
-        <button title={`复制 ${address}`} onClick={async () => {
+        <button title={address ? `复制 ${address}` : "无法确定远端访问地址"} onClick={async () => {
           try { await navigator.clipboard.writeText(address); setMessage("已复制入口地址"); }
-          catch { setMessage("复制失败，请选择链路中的地址手动复制"); }
-        }} disabled={!running || props.stale}>复制入口</button>
+          catch { setMessage(`复制失败，请手动复制 ${address}`); }
+        }} disabled={!running || props.stale || !address}>复制入口</button>
         <button disabled={unsafeToProbe || configUnavailable || !configured || !running}
           onClick={() => configured && void props.checkHealth(configured, item.instanceId ?? undefined)}>检查链路</button>
         <button disabled={unsafeToProbe || (!running && (configUnavailable || item.removed))}
@@ -212,7 +212,7 @@ export function ConnectionDetail(props: Props) {
             sample.configGeneration)}>诊断日志</button>
         {item.instanceId !== null && <button className="ov-stop" disabled={working || item.status.state === "stopping"}
           onClick={() => void stop()}>停止实例</button>}
-        {item.kind === "remote" && item.listen !== address && <code className="ov-access">复制地址 · {address}</code>}
+        {distinctCopyAddress(item.listen, address) && <code className="ov-access">复制地址 · {address}</code>}
         {message && <span role="status">{message}</span>}
       </div>
     </div>

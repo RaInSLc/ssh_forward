@@ -239,6 +239,12 @@ aside footer,
   text-align: left;
   background: transparent;
 }
+.host-actions {
+  display: grid;
+  gap: 3px;
+  flex: 0 0 auto;
+  padding-block: 3px;
+}
 .host-terminal-btn {
   flex: 0 0 auto;
   padding: 4px 7px;

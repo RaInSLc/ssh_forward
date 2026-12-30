@@ -4,6 +4,14 @@ use ssh_forward_config::{AuthType, Host, Settings};
 
 use crate::{SshError, askpass, jump};
 
+#[derive(Clone, Copy)]
+enum Session<'a> {
+    Forward,
+    Terminal(&'a Path),
+    Sftp(&'a Path),
+    Subsystem,
+}
+
 pub struct ConnectionSpec<'a> {
     pub settings: &'a Settings,
     pub host: &'a Host,
@@ -18,7 +26,12 @@ impl ConnectionSpec<'_> {
         identity_override: Option<&Path>,
         custom_options: &[String],
     ) -> Result<Command, SshError> {
-        self.prepare_with_session(arguments, identity_override, custom_options, true)
+        self.prepare_with_session(
+            arguments,
+            identity_override,
+            custom_options,
+            Session::Forward,
+        )
     }
 
     /// 构建用于系统终端交互式登录的外层 `ssh` 命令。
@@ -26,7 +39,53 @@ impl ConnectionSpec<'_> {
     /// 复用与 [`Self::prepare`] 相同的跳板代理、DPAPI askpass 与 `known_hosts` 隔离，
     /// 但不附加 `BatchMode=yes`，允许带口令私钥在终端中交互提示输入口令。
     pub fn prepare_interactive(&self) -> Result<Command, SshError> {
-        self.prepare_with_session(Vec::new(), None, &[], false)
+        self.prepare_with_session(Vec::new(), None, &[], Session::Terminal(Path::new("ssh")))
+    }
+
+    /// 文件管理器的独立 SSH 登录。复用文件会话的路由和隔离选项，允许交互式 shell。
+    pub fn prepare_ssh_console(&self, program: &Path) -> Result<Command, SshError> {
+        self.prepare_console(Session::Terminal(program))
+    }
+
+    /// 使用系统 SFTP 交互客户端。跳板仍是独立的 SSH -W 进程。
+    pub fn prepare_sftp(&self, program: &Path) -> Result<Command, SshError> {
+        self.prepare_console(Session::Sftp(program))
+    }
+
+    fn prepare_console(&self, session: Session<'_>) -> Result<Command, SshError> {
+        crate::sftp::validate_route(self)?;
+        let mut args = Vec::new();
+        crate::sftp::options(&mut args, self.host);
+        let command = self.prepare_with_session(args, None, &[], session)?;
+        self.session_environment(command)
+    }
+
+    /// Open a binary SFTP channel over SSH stdio without a PTY or a shell.
+    pub fn prepare_sftp_subsystem(&self) -> Result<Command, SshError> {
+        crate::sftp::validate_route(self)?;
+        let mut args = vec!["-T".into(), "-s".into()];
+        crate::sftp::options(&mut args, self.host);
+        if self.host.auth.kind != AuthType::Password {
+            option(&mut args, "BatchMode=yes");
+        }
+        let mut command = self.prepare_with_session(args, None, &[], Session::Subsystem)?;
+        command.arg("sftp");
+        self.session_environment(command)
+    }
+
+    fn session_environment(&self, command: Command) -> Result<Command, SshError> {
+        #[cfg(windows)]
+        let command = {
+            let mut command = command;
+            if self.host.auth.kind == AuthType::Password {
+                crate::sftp::pin_askpass(&mut command).map_err(SshError::Start)?;
+            }
+            if self.jump_host.is_some() {
+                command.env(crate::sftp::JUMP_SESSION, "1");
+            }
+            command
+        };
+        Ok(command)
     }
 
     fn prepare_with_session(
@@ -34,7 +93,7 @@ impl ConnectionSpec<'_> {
         mut arguments: Vec<String>,
         identity_override: Option<&Path>,
         custom_options: &[String],
-        batch_mode: bool,
+        session: Session<'_>,
     ) -> Result<Command, SshError> {
         let credential = if identity_override.is_none() {
             password_credential(self.host)?
@@ -47,9 +106,16 @@ impl ConnectionSpec<'_> {
             std::fs::create_dir_all(parent).map_err(SshError::Start)?;
         }
 
-        let mut command = Command::new("ssh");
+        let mut command = match session {
+            Session::Terminal(program) | Session::Sftp(program) => Command::new(program),
+            _ => Command::new("ssh"),
+        };
         jump::clear_environment(&mut command);
-        if credential.is_some() || self.jump_host.is_some() || identity_override.is_some() {
+        if credential.is_some()
+            || self.jump_host.is_some()
+            || identity_override.is_some()
+            || matches!(session, Session::Sftp(_) | Session::Subsystem)
+        {
             askpass::configure(&mut command, credential)?;
         }
 
@@ -63,9 +129,9 @@ impl ConnectionSpec<'_> {
             self.host,
             self.known_hosts,
             identity_override,
-            self.jump_host.is_some(),
+            self.jump_host.is_some() || matches!(session, Session::Subsystem),
             custom_options,
-            batch_mode,
+            session,
         ));
         command.args(arguments);
         Ok(command)
@@ -130,7 +196,7 @@ pub(crate) fn connection_arguments(
         identity_override,
         isolated,
         custom_options,
-        true,
+        Session::Forward,
     )
 }
 
@@ -141,7 +207,7 @@ fn connection_arguments_with_mode(
     identity_override: Option<&Path>,
     isolated: bool,
     custom_options: &[String],
-    batch_mode: bool,
+    session: Session<'_>,
 ) -> Vec<String> {
     let mut arguments = Vec::new();
     for value in [
@@ -181,7 +247,7 @@ fn connection_arguments_with_mode(
         ] {
             option(&mut arguments, value);
         }
-    } else if (isolated || identity_override.is_some()) && batch_mode {
+    } else if (isolated || identity_override.is_some()) && matches!(session, Session::Forward) {
         option(&mut arguments, "BatchMode=yes");
         if identity_override.is_some() {
             option(&mut arguments, "PreferredAuthentications=publickey");
@@ -230,8 +296,13 @@ fn connection_arguments_with_mode(
             option(&mut arguments, value);
         }
     }
+    let port_flag = if matches!(session, Session::Sftp(_)) {
+        "-P"
+    } else {
+        "-p"
+    };
     arguments.extend([
-        "-p".into(),
+        port_flag.into(),
         host.port.to_string(),
         "--".into(),
         format!("{}@{}", host.username, bracket_ipv6(&host.hostname)),

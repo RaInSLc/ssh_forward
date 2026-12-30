@@ -208,15 +208,9 @@ impl OpenSshForward {
             .unwrap_or_default()
     }
 
-    /// 检查近期 stderr 中是否存在本地转发通道打开失败（远端目标不可达）。
+    /// 近期转发通道的失败提示，保留原始 SSH 证据。
     pub fn recent_channel_warning(&self) -> Option<String> {
-        const KEYWORDS: [&str; 3] = [
-            "open failed",
-            "connect failed",
-            "administratively prohibited",
-        ];
-        let line = self.diagnostics.lock().ok()?.last_matching(&KEYWORDS)?;
-        Some(format!("远端目标不可达：{}", line.trim()))
+        self.diagnostics.lock().ok()?.channel_warning()
     }
 
     pub fn exit_stderr_tail(&mut self) -> Vec<String> {

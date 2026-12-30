@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use ssh_forward_ssh::ForwardFailure;
+
 const RETRY_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 pub(crate) const MAX_CONSECUTIVE_FAILURES: u32 = 8;
 
@@ -78,8 +80,7 @@ pub(crate) fn classify_error_for_stage(error: &str, stage: ErrorStage) -> ErrorC
 /// 统一异常弹窗的错误分类，随 TunnelStatus 序列化给前端（camelCase）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AlertKind {
-    /// 对端服务丢失：SSH 连得上，但目标端口/服务不可达。
-    RemoteServiceDown,
+    Forward(ForwardFailure),
     /// SSH 无法连接：网络不通、超时、认证失败、Host Key 变更等。
     SshUnreachable,
     /// 其他网络异常：兜底分类（DNS 抖动、连接被重置等）。
@@ -89,32 +90,21 @@ pub(crate) enum AlertKind {
 impl AlertKind {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            AlertKind::RemoteServiceDown => "remoteServiceDown",
+            AlertKind::Forward(kind) => match kind {
+                ForwardFailure::Denied => "forwardingDenied",
+                ForwardFailure::RemoteBind => "remoteBindFailed",
+                ForwardFailure::LocalBind => "localBindFailed",
+                ForwardFailure::TargetConnect => "remoteServiceDown",
+                ForwardFailure::ChannelOpen => "channelOpenFailed",
+            },
             AlertKind::SshUnreachable => "sshUnreachable",
             AlertKind::NetworkError => "networkError",
         }
     }
 }
 
-/// 对异常信息做弹窗用途的细分类。优先级：通道/远端服务失败 > SSH 无法连接 > 网络异常。
+/// 按行读取进程输出，避免旧的通道失败遮盖后续实际断线。
 pub(crate) fn alert_kind(error: &str) -> AlertKind {
-    let message = error.to_ascii_lowercase();
-    let remote_service = [
-        "channel open failed",
-        "open failed: connect failed",
-        "open failed",
-        "administratively prohibited",
-        "port forwarding is disabled",
-        "remote port forwarding failed",
-        "connect failed",
-        "dial tcp",
-    ];
-    if remote_service
-        .iter()
-        .any(|keyword| message.contains(keyword))
-    {
-        return AlertKind::RemoteServiceDown;
-    }
     let ssh_unreachable = [
         "connection refused",
         "connect to host",
@@ -148,13 +138,42 @@ pub(crate) fn alert_kind(error: &str) -> AlertKind {
         "unprotected private key file",
         "bad permissions: ignore key",
     ];
-    if ssh_unreachable
-        .iter()
-        .any(|keyword| message.contains(keyword))
-    {
-        return AlertKind::SshUnreachable;
+    let mut proxy_closed = false;
+    let mut stdio_failed = false;
+    for line in error.lines().rev() {
+        let lower = line.to_ascii_lowercase();
+        // A 的 -W 请求失败时，外层 SSH 还会打印这两条收尾信息。
+        // 只有同一次失败带有 stdio 标记，才向前追溯具体通道原因。
+        if lower.contains("connection closed by unknown port 65535")
+            || lower.contains("kex_exchange_identification: connection closed by remote host")
+        {
+            proxy_closed = true;
+            continue;
+        }
+        if lower.contains("stdio forwarding failed") {
+            stdio_failed = true;
+            continue;
+        }
+        if let Some(kind) = ForwardFailure::from_line(line) {
+            if proxy_closed && !stdio_failed {
+                return AlertKind::SshUnreachable;
+            }
+            return AlertKind::Forward(kind);
+        }
+        if ssh_unreachable
+            .iter()
+            .any(|keyword| lower.contains(keyword))
+        {
+            return AlertKind::SshUnreachable;
+        }
     }
-    AlertKind::NetworkError
+    if stdio_failed {
+        AlertKind::Forward(ForwardFailure::ChannelOpen)
+    } else if proxy_closed {
+        AlertKind::SshUnreachable
+    } else {
+        AlertKind::NetworkError
+    }
 }
 
 pub(crate) fn retry_delay(id: &str, attempt: u32) -> Duration {
@@ -191,13 +210,13 @@ mod tests {
         let cases = [
             (
                 "channel 2: open failed: connect failed: Connection refused",
-                AlertKind::RemoteServiceDown,
+                AlertKind::Forward(ForwardFailure::TargetConnect),
             ),
             (
                 "ssh: connect to host example.test port 22: Connection refused",
                 AlertKind::SshUnreachable,
             ),
-            ("connect failed", AlertKind::RemoteServiceDown),
+            ("connect failed", AlertKind::NetworkError),
             ("Connection timed out", AlertKind::SshUnreachable),
             ("No route to host", AlertKind::SshUnreachable),
             ("Connection reset by peer", AlertKind::SshUnreachable),
@@ -220,8 +239,79 @@ mod tests {
             assert_eq!(alert_kind(message), expected, "{message}");
         }
         assert_eq!(alert_kind("x").as_str(), "networkError");
-        assert_eq!(AlertKind::RemoteServiceDown.as_str(), "remoteServiceDown");
+        assert_eq!(
+            AlertKind::Forward(ForwardFailure::TargetConnect).as_str(),
+            "remoteServiceDown"
+        );
         assert_eq!(AlertKind::SshUnreachable.as_str(), "sshUnreachable");
+    }
+
+    #[test]
+    fn separates_binding_policy_channel_and_fresh_disconnect() {
+        for (message, wire) in [
+            (
+                "remote port forwarding failed for listen port 8080",
+                "remoteBindFailed",
+            ),
+            (
+                "debug1: remote forward failure for: listen 127.0.0.1:8080",
+                "remoteBindFailed",
+            ),
+            ("bind [::1]:8080: Permission denied", "localBindFailed"),
+            (
+                "local address 127.0.0.1:80 is already in use or cannot be bound",
+                "localBindFailed",
+            ),
+            ("port forwarding is disabled", "forwardingDenied"),
+            (
+                "channel 0: open failed: administratively prohibited: open failed\nstdio forwarding failed",
+                "forwardingDenied",
+            ),
+            (
+                "channel 1: open failed: reason unknown",
+                "channelOpenFailed",
+            ),
+            ("channel open failed", "channelOpenFailed"),
+            (
+                "channel 2: open failed: connect failed: Name or service not known",
+                "remoteServiceDown",
+            ),
+            (
+                "channel 1: open failed: administratively prohibited: open failed\nConnection reset by peer",
+                "sshUnreachable",
+            ),
+        ] {
+            assert_eq!(alert_kind(message).as_str(), wire, "{message}");
+        }
+    }
+
+    #[test]
+    fn keeps_the_jump_channel_cause_through_the_outer_ssh_teardown() {
+        let denied = "channel 0: open failed: administratively prohibited: ";
+        let close = "kex_exchange_identification: Connection closed by remote host\r\n\
+                     Connection closed by UNKNOWN port 65535";
+        for (cause, expected) in [
+            (denied, "forwardingDenied"),
+            (
+                "channel 0: open failed: connect failed: Connection refused",
+                "remoteServiceDown",
+            ),
+            (
+                "channel 0: open failed: unknown channel type",
+                "channelOpenFailed",
+            ),
+        ] {
+            let error = format!("{cause}\r\nstdio forwarding failed\r\n{close}");
+            assert_eq!(alert_kind(&error).as_str(), expected);
+        }
+        for error in [
+            close.to_owned(),
+            format!("{denied}\n{close}"),
+            format!("{denied}\nstdio forwarding failed\nConnection reset by peer"),
+            format!("Permission denied (publickey).\n{close}"),
+        ] {
+            assert_eq!(alert_kind(&error), AlertKind::SshUnreachable, "{error}");
+        }
     }
 
     #[test]
